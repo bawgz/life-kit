@@ -313,6 +313,10 @@ describe("session tools", () => {
     assert.equal(done.completedAt, "2041-05-05T19:00:00.000Z");
     assert.equal(done.painAfter, 1);
 
+    const knee = await call("get_knee_trend");
+    const kneeDay = knee.sessions.find((s: { sessionId: number }) => s.sessionId === session.id);
+    assert.equal(kneeDay.worstPain, 1);
+
     assert.equal((await call("get_session", { sessionId: session.id })).items.length, 1);
     const history = await call("list_sessions", { from: "2041-05-05", to: "2041-05-05" });
     assert.deepEqual(history.map((s: { id: number }) => s.id), [session.id]);

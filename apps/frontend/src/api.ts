@@ -9,6 +9,7 @@ import type {
   ExerciseHistory,
   ExerciseSummary,
   ExerciseType,
+  KneeTrend,
   Plan,
   PlanDetail,
   ProgressResult,
@@ -100,6 +101,8 @@ export const api = {
     if (type) params.set("type", type);
     return request<ExerciseHistory>("GET", `/exercises/history?${params}`);
   },
+
+  getKneeTrend: () => request<KneeTrend>("GET", "/knee-trend"),
 
   listSessions: (from?: string, to?: string) => {
     const params = new URLSearchParams();

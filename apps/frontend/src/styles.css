@@ -1303,3 +1303,81 @@ input.timer-counting {
   text-decoration-color: var(--dim);
   text-underline-offset: 3px;
 }
+
+/* ---------- knee trend ---------- */
+
+.chart-panel-title {
+  fill: var(--ink);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.chart-band {
+  fill: color-mix(in srgb, var(--ink) 9%, transparent);
+}
+
+.chart-bar {
+  fill: var(--ink);
+}
+
+.chart-bar.over {
+  fill: var(--danger);
+}
+
+.chart-bar.load {
+  fill: var(--dim);
+}
+
+.chart-limit {
+  stroke: var(--dim);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+}
+
+.chart-limit-label {
+  fill: var(--ink);
+  font-weight: 700;
+}
+
+.key-swatch {
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 3px;
+  background: var(--ink);
+}
+
+.key-swatch.over {
+  background: var(--danger);
+}
+
+.key-swatch:not(:first-child),
+.chart-key > span {
+  margin-left: 0.6rem;
+}
+
+.knee-exercises {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.knee-exercises > li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px dashed var(--line);
+}
+
+.knee-exercises > li:last-child {
+  border-bottom: none;
+}
+
+.knee-exercises > li > span:last-child {
+  white-space: nowrap;
+}
+
+.knee-over {
+  color: var(--danger);
+  white-space: nowrap;
+}

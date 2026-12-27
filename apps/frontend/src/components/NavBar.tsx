@@ -3,7 +3,7 @@ import { useAuth } from "../auth.js";
 
 export default function NavBar() {
   const { logout } = useAuth();
-  const onExercises = useLocation().pathname.startsWith("/exercises"); // part of History
+  const inHistory = /^\/(exercises|knee)/.test(useLocation().pathname);
   return (
     <nav className="topnav">
       <div className="topnav-inner">
@@ -16,7 +16,7 @@ export default function NavBar() {
           </NavLink>
           <NavLink
             to="/sessions"
-            className={({ isActive }) => `tab${isActive || onExercises ? " active" : ""}`}
+            className={({ isActive }) => `tab${isActive || inHistory ? " active" : ""}`}
           >
             History
           </NavLink>

@@ -6,6 +6,7 @@ import {
   type PointerEvent,
 } from "react";
 import type { Metric } from "../exerciseMetrics.js";
+import { axisTicks } from "../chartTicks.js";
 import { shortDate } from "../format.js";
 
 export interface ChartPoint {
@@ -23,20 +24,6 @@ const PAD = { top: 12, bottom: 26, left: 42 };
 const MAX_DOTS = 30;
 
 const time = (iso: string) => Date.parse(`${iso}T12:00:00Z`);
-
-/** Round axis ticks covering the data; time values step in 5s, 15s, 30s, minutes. */
-function ticks(min: number, max: number, isTime: boolean): number[] {
-  const steps = isTime
-    ? [1, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600]
-    : [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000];
-  const span = Math.max(max - min, 1);
-  const step = steps.find((s) => span / s <= 4) ?? steps[steps.length - 1];
-  const out: number[] = [];
-  const top = Math.ceil(max / step) * step;
-  for (let v = Math.floor(min / step) * step; v <= top; v += step) out.push(v);
-  if (out.length === 1) out.push(out[0] + step);
-  return out;
-}
 
 /** One exercise measure over time: a line with a tooltip that snaps to the nearest session. */
 export default function ProgressChart({
@@ -59,7 +46,7 @@ export default function ProgressChart({
   }, []);
 
   const values = points.map((p) => p.value);
-  const yTicks = ticks(Math.min(...values), Math.max(...values), metric.key === "durationSeconds");
+  const yTicks = axisTicks(Math.min(...values), Math.max(...values), metric.key === "durationSeconds");
   const [yMin, yMax] = [yTicks[0], yTicks[yTicks.length - 1]];
   const t0 = time(points[0].date);
   const t1 = time(points[points.length - 1].date);

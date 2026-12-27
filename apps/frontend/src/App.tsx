@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider, useAuth } from "./auth.js";
 import ExerciseHistory from "./pages/ExerciseHistory.js";
 import Exercises from "./pages/Exercises.js";
+import KneeTrend from "./pages/KneeTrend.js";
 import NavBar from "./components/NavBar.js";
 import Login from "./pages/Login.js";
 import Plans from "./pages/Plans.js";
@@ -26,6 +27,7 @@ function AppRoutes() {
           <Route path="/sessions/:id" element={<SessionDetail />} />
           <Route path="/exercises" element={<Exercises />} />
           <Route path="/exercises/history" element={<ExerciseHistory />} />
+          <Route path="/knee" element={<KneeTrend />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>

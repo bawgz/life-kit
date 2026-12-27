@@ -543,4 +543,13 @@ export function registerTools(server: McpServer): void {
       return jsonResult(await api.get(`/api/exercises/history?${params}`));
     }
   );
+
+  server.registerTool(
+    "get_knee_trend",
+    {
+      description:
+        "Get knee pain over time next to leg-day load: every leg day (and any other session with a pain score), oldest first, with its scores, total lb lifted and exercises, plus how often each exercise's days went over the 3/10 limit. Exercises done on the same day share its score, so treat the counts as hints, not causes.",
+    },
+    async () => jsonResult(await api.get("/api/knee-trend"))
+  );
 }

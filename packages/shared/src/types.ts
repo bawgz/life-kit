@@ -171,6 +171,40 @@ export interface ExerciseHistory extends ExerciseSummary {
   sessions: ExerciseHistorySession[];
 }
 
+// ---- Knee trend (GET /knee-trend) ----
+
+/** A leg day, or any other session with a pain score. */
+export interface KneeTrendSession {
+  sessionId: Id;
+  date: ISODate;
+  planName: string | null;
+  painDuring: number | null;
+  painAfter: number | null;
+  painNextMorning: number | null;
+  /** The highest of the three scores; null if none was recorded. */
+  worstPain: number | null;
+  /** Total lb lifted (weight × reps). Bodyweight reps and holds add nothing. */
+  volume: number;
+  exercises: string[];
+}
+
+export interface KneeTrendExercise {
+  name: string;
+  /** Sessions with this exercise that have a pain score. */
+  scoredDays: number;
+  /** Of those, how many went over the limit. */
+  daysOver: number;
+}
+
+export interface KneeTrend {
+  /** Scores above this hold progression (3 out of 10). */
+  painLimit: number;
+  /** Oldest first. */
+  sessions: KneeTrendSession[];
+  /** Exercises done on at least two scored days, most often over the limit first. */
+  exercises: KneeTrendExercise[];
+}
+
 // ---- API request bodies ----
 
 export interface CreatePlanItemSetInput {
