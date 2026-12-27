@@ -6,6 +6,7 @@ import type {
   SessionItemSet as SetType,
 } from "@life-kit/shared";
 import { ApiError, api } from "../api.js";
+import { clientSessionId, localSession, pendingFor, subscribe, useSyncStatus } from "../offline.js";
 import { ExerciseTypeBadge, ExerciseTypeSelect } from "../components/ExerciseFields.js";
 import {
   amountLabel,
@@ -534,11 +535,11 @@ function useWakeLock(active: boolean) {
 export default function SessionDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const sessionId = Number(id);
+  const sessionId = clientSessionId(Number(id));
 
   const [session, setSession] = useState<SessionDetailType | null>(null);
   const [form, setForm] = useState<LogForm | null>(null);
-  const [busy, setBusy] = useState(0);
+  const { online, failing, blocked } = useSyncStatus();
   const [error, setError] = useState<string | null>(null);
   const [lastSaved, setLastSaved] = useState<Date | null>(null);
   const [newItemName, setNewItemName] = useState("");
@@ -595,6 +596,16 @@ export default function SessionDetail() {
     };
   }, [sessionId]);
 
+  // Pick up what the server adds once a change syncs, or an edit in another tab.
+  useEffect(
+    () =>
+      subscribe(() => {
+        const latest = localSession(sessionId);
+        if (latest && sessionRef.current?.id === sessionId) applySession(latest);
+      }),
+    [sessionId]
+  );
+
   useEffect(() => {
     if (session && form) persistDraft(session, form);
   }, [session, form]);
@@ -604,9 +615,9 @@ export default function SessionDetail() {
   }
 
   /**
-   * Run a mutation: tracks busy state, surfaces errors, stamps last-saved.
-   * Mutations run one at a time, so an older response can't land last and
-   * undo a newer one. `fn` returns null when there's nothing to save.
+   * Run a mutation: surfaces errors, stamps last-saved. It saves on this
+   * device and returns; sending it on is offline.ts's job. Mutations run one
+   * at a time. `fn` returns null when there's nothing to save.
    */
   function mutate(
     fn: () => Promise<SessionDetailType> | null
@@ -614,7 +625,6 @@ export default function SessionDetail() {
     const run = queueRef.current.then(async () => {
       const request = fn();
       if (!request) return sessionRef.current;
-      setBusy((b) => b + 1);
       setError(null);
       try {
         const updated = await request;
@@ -624,8 +634,6 @@ export default function SessionDetail() {
       } catch (e) {
         setError(errMsg(e));
         return null;
-      } finally {
-        setBusy((b) => b - 1);
       }
     });
     queueRef.current = run;
@@ -838,10 +846,7 @@ export default function SessionDetail() {
       return;
     }
     setConfirmRemoveSet(null);
-    await mutate(async () => {
-      await api.deleteSet(sessionId, itemId, set.id);
-      return api.getSession(sessionId);
-    });
+    await mutate(() => api.deleteSet(sessionId, itemId, set.id));
   }
 
   async function addItem(e: FormEvent) {
@@ -924,14 +929,7 @@ export default function SessionDetail() {
           if (!(await saveSet(item, set))) return;
         }
       }
-      const updated = await api.updateSession(sessionId, {
-        completedAt: new Date().toISOString(),
-      });
-      if (updated.scheduledWorkoutId) {
-        await api.updateScheduledWorkout(updated.scheduledWorkoutId, {
-          status: "completed",
-        });
-      }
+      await api.finishSession(sessionId);
       clearDraft(sessionId);
       navigate("/sessions");
     } catch (e) {
@@ -998,6 +996,8 @@ export default function SessionDetail() {
     form.painDuring != null ||
     form.painAfter != null ||
     form.painNextMorning != null;
+  const unsent = pendingFor(sessionId) > 0;
+  const waiting = unsent && (!online || failing || blocked != null);
   const unlogged = unloggedSets(session, form);
   const timerItem = timer && session.items.find((i) => i.id === timer.itemId);
   const timerSet = timerItem?.sets.find((x) => x.id === timer?.setId);
@@ -1013,8 +1013,9 @@ export default function SessionDetail() {
         <p className="muted" style={{ margin: "0.4rem 0 0" }}>
           {prettyDate(session.date)}
           {session.completedAt && <span className="badge badge-completed"> completed</span>}
-          {busy > 0 && <span className="save-state"> · Saving…</span>}
-          {busy === 0 && lastSaved && (
+          {waiting && <span className="save-state"> · Saved on this device</span>}
+          {unsent && !waiting && <span className="save-state"> · Saving…</span>}
+          {!unsent && lastSaved && (
             <span className="save-state ok">
               {" "}· Saved {lastSaved.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}
             </span>

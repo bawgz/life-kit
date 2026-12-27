@@ -5,7 +5,6 @@ import type {
   CreateScheduledWorkoutRequest,
   CreateSessionItemRequest,
   CreateSessionItemSetRequest,
-  CreateSessionRequest,
   ExerciseHistory,
   ExerciseSummary,
   ExerciseType,
@@ -14,8 +13,6 @@ import type {
   PlanDetail,
   ProgressResult,
   ScheduledWorkout,
-  Session,
-  SessionDetail,
   UpdatePlanItemInput,
   UpdatePlanItemSetInput,
   UpdatePlanRequest,
@@ -24,61 +21,67 @@ import type {
   UpdateSessionRequest,
 } from "@life-kit/shared";
 
-class ApiError extends Error {
-  constructor(public status: number, message: string) {
-    super(message);
-  }
-}
-
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`/api${path}`, {
-    method,
-    credentials: "include",
-    // Only send a JSON content-type with a body: Fastify rejects an empty
-    // body declared as JSON, which breaks bodiless DELETEs.
-    headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({ error: res.statusText }));
-    throw new ApiError(res.status, data.error ?? res.statusText);
-  }
-  if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
-}
+import { ApiError, OfflineError, request } from "./http.js";
+import {
+  cachedGet,
+  changeSession,
+  dropCache,
+  getSession,
+  listSessions,
+  readCache,
+  removeSession,
+  startSession,
+  writeCache,
+} from "./offline.js";
 
 export { ApiError };
+
+const planPath = (id: number) => `/plans/${id}`;
+
+/** Remembers an edited plan, so a workout started offline uses the new targets. */
+async function keepPlan(plan: Promise<PlanDetail>): Promise<PlanDetail> {
+  const p = await plan;
+  writeCache(planPath(p.id), p);
+  return p;
+}
 
 export const api = {
   login: (password: string) => request<{ ok: true }>("POST", "/auth/login", { password }),
   logout: () => request<{ ok: true }>("POST", "/auth/logout"),
-  me: () => request<{ ok: true }>("GET", "/auth/me"),
+  me: () => request<{ ok: true }>("GET", "/auth/me", undefined, { timeoutMs: 8000 }),
 
-  listPlans: () => request<Plan[]>("GET", "/plans"),
-  getPlan: (id: number) => request<PlanDetail>("GET", `/plans/${id}`),
-  createPlan: (body: CreatePlanRequest) => request<PlanDetail>("POST", "/plans", body),
+  listPlans: () => cachedGet<Plan[]>("/plans"),
+  getPlan: (id: number) => cachedGet<PlanDetail>(planPath(id)),
+  createPlan: (body: CreatePlanRequest) => keepPlan(request<PlanDetail>("POST", "/plans", body)),
   updatePlan: (id: number, body: UpdatePlanRequest) =>
-    request<PlanDetail>("PATCH", `/plans/${id}`, body),
-  deletePlan: (id: number) => request<void>("DELETE", `/plans/${id}`),
-  progressPlan: (id: number) => request<ProgressResult>("POST", `/plans/${id}/progress`),
+    keepPlan(request<PlanDetail>("PATCH", `/plans/${id}`, body)),
+  deletePlan: async (id: number) => {
+    await request<void>("DELETE", planPath(id));
+    dropCache(planPath(id));
+    const list = readCache<Plan[]>("/plans");
+    if (list) writeCache("/plans", list.filter((p) => p.id !== id));
+  },
+  progressPlan: async (id: number) => {
+    const result = await request<ProgressResult>("POST", `/plans/${id}/progress`);
+    writeCache(planPath(id), result.plan);
+    return result;
+  },
   addPlanItem: (planId: number, body: CreatePlanItemInput) =>
-    request<PlanDetail>("POST", `/plans/${planId}/items`, body),
+    keepPlan(request<PlanDetail>("POST", `/plans/${planId}/items`, body)),
   updatePlanItem: (planId: number, itemId: number, body: UpdatePlanItemInput) =>
-    request<PlanDetail>("PATCH", `/plans/${planId}/items/${itemId}`, body),
+    keepPlan(request<PlanDetail>("PATCH", `/plans/${planId}/items/${itemId}`, body)),
   deletePlanItem: (planId: number, itemId: number) =>
     request<void>("DELETE", `/plans/${planId}/items/${itemId}`),
   addPlanItemSet: (planId: number, itemId: number, body: CreatePlanItemSetInput) =>
-    request<PlanDetail>("POST", `/plans/${planId}/items/${itemId}/sets`, body),
+    keepPlan(request<PlanDetail>("POST", `/plans/${planId}/items/${itemId}/sets`, body)),
   updatePlanItemSet: (
     planId: number,
     itemId: number,
     setId: number,
     body: UpdatePlanItemSetInput
   ) =>
-    request<PlanDetail>(
-      "PATCH",
-      `/plans/${planId}/items/${itemId}/sets/${setId}`,
-      body
+    keepPlan(
+      request<PlanDetail>("PATCH", `/plans/${planId}/items/${itemId}/sets/${setId}`, body)
     ),
   deletePlanItemSet: (planId: number, itemId: number, setId: number) =>
     request<void>("DELETE", `/plans/${planId}/items/${itemId}/sets/${setId}`),
@@ -95,53 +98,59 @@ export const api = {
   updateScheduledWorkout: (id: number, body: UpdateScheduledWorkoutRequest) =>
     request<ScheduledWorkout>("PATCH", `/scheduled-workouts/${id}`, body),
 
-  listExercises: () => request<ExerciseSummary[]>("GET", "/exercises"),
+  listExercises: () => cachedGet<ExerciseSummary[]>("/exercises"),
   getExerciseHistory: (name: string, type?: ExerciseType) => {
     const params = new URLSearchParams({ name });
     if (type) params.set("type", type);
-    return request<ExerciseHistory>("GET", `/exercises/history?${params}`);
+    return cachedGet<ExerciseHistory>(`/exercises/history?${params}`);
   },
 
-  getKneeTrend: () => request<KneeTrend>("GET", "/knee-trend"),
+  getKneeTrend: () => cachedGet<KneeTrend>("/knee-trend"),
 
-  listSessions: (from?: string, to?: string) => {
-    const params = new URLSearchParams();
-    if (from) params.set("from", from);
-    if (to) params.set("to", to);
-    const qs = params.toString();
-    return request<Session[]>("GET", `/sessions${qs ? `?${qs}` : ""}`);
+  // Everything below works offline: see offline.ts.
+  listSessions,
+  getSession,
+
+  /** Starts a workout from a plan. Works offline once the plan has been loaded. */
+  createSession: async (input: {
+    planId: number | null;
+    date: string;
+    scheduledWorkoutId?: number;
+  }) => {
+    if (input.planId == null) return startSession(null, input);
+    const plan = await cachedGet<PlanDetail>(planPath(input.planId)).catch((e) => {
+      throw e instanceof OfflineError
+        ? new OfflineError("Open this workout once with signal, then it can be started offline.")
+        : e;
+    });
+    return startSession(plan, input);
   },
-  getSession: (id: number) => request<SessionDetail>("GET", `/sessions/${id}`),
-  createSession: (body: CreateSessionRequest) =>
-    request<SessionDetail>("POST", "/sessions", body),
   updateSession: (id: number, body: UpdateSessionRequest) =>
-    request<SessionDetail>("PATCH", `/sessions/${id}`, body),
-  deleteSession: (id: number) =>
-    request<void>("DELETE", `/sessions/${id}`),
-  addSessionItem: (sessionId: number, body: CreateSessionItemRequest) =>
-    request<SessionDetail>("POST", `/sessions/${sessionId}/items`, body),
-  deleteSessionItem: (sessionId: number, itemId: number) =>
-    request<SessionDetail>("DELETE", `/sessions/${sessionId}/items/${itemId}`),
-  logSet: (sessionId: number, sessionItemId: number, body: CreateSessionItemSetRequest) =>
-    request<SessionDetail>(
-      "POST",
-      `/sessions/${sessionId}/items/${sessionItemId}/sets`,
-      body
-    ),
-  updateSet: (
-    sessionId: number,
-    sessionItemId: number,
-    setId: number,
-    body: UpdateSessionItemSetRequest
-  ) =>
-    request<SessionDetail>(
-      "PATCH",
-      `/sessions/${sessionId}/items/${sessionItemId}/sets/${setId}`,
-      body
-    ),
-  deleteSet: (sessionId: number, sessionItemId: number, setId: number) =>
-    request<void>(
-      "DELETE",
-      `/sessions/${sessionId}/items/${sessionItemId}/sets/${setId}`
-    ),
+    changeSession(id, () => ({ type: "update", body })),
+  /** Marks a workout done, along with the scheduled workout it came from. */
+  finishSession: async (id: number) => {
+    const session = await changeSession(id, () => ({
+      type: "update",
+      body: { completedAt: new Date().toISOString() },
+    }));
+    const workoutId = session.scheduledWorkoutId;
+    return workoutId ? changeSession(id, () => ({ type: "completeScheduled", workoutId })) : session;
+  },
+  deleteSession: async (id: number) => removeSession(id),
+  addSessionItem: (id: number, body: CreateSessionItemRequest) =>
+    changeSession(id, (newId) => ({ type: "addItem", itemId: newId(), body })),
+  deleteSessionItem: (id: number, itemId: number) =>
+    changeSession(id, () => ({ type: "removeItem", itemId })),
+  logSet: (id: number, itemId: number, body: CreateSessionItemSetRequest) =>
+    changeSession(id, (newId) => ({
+      type: "addSet",
+      itemId,
+      setId: newId(),
+      at: new Date().toISOString(),
+      body,
+    })),
+  updateSet: (id: number, itemId: number, setId: number, body: UpdateSessionItemSetRequest) =>
+    changeSession(id, () => ({ type: "updateSet", itemId, setId, body })),
+  deleteSet: (id: number, itemId: number, setId: number) =>
+    changeSession(id, () => ({ type: "removeSet", itemId, setId })),
 };

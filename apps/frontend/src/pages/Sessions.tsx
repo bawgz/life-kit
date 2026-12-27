@@ -267,9 +267,13 @@ function HistoryCard({ session, refresh }: { session: Session; refresh: () => vo
 
 export default function Sessions() {
   const [sessions, setSessions] = useState<Session[]>([]);
+  const [error, setError] = useState<string | null>(null);
 
   function refresh() {
-    api.listSessions().then(setSessions);
+    api
+      .listSessions()
+      .then(setSessions)
+      .catch((e) => setError(e instanceof ApiError ? e.message : "Failed to load sessions"));
   }
 
   useEffect(refresh, []);
@@ -281,10 +285,11 @@ export default function Sessions() {
           History <span className="badge badge-lime">{sessions.length}</span>
         </p>
         <h1 className="display">Sessions</h1>
+        {error && <p className="error">{error}</p>}
       </div>
       <HistoryTabs />
       {sessions.length === 0 ? (
-        <p className="muted">No sessions yet. Start one from a plan to log your first workout.</p>
+        !error && <p className="muted">No sessions yet. Start one from a plan to log your first workout.</p>
       ) : (
         sessions.map((s) => <HistoryCard key={s.id} session={s} refresh={refresh} />)
       )}

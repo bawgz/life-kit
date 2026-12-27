@@ -11,6 +11,6 @@
     "dev:mcp": "npm run dev -w apps/mcp-server",
     "build": "npm run build -w packages/shared && npm run build -w apps/backend && npm run build -w apps/frontend && npm run build -w apps/mcp-server",
     "typecheck": "npm run typecheck -w packages/shared && npm run typecheck -w apps/backend && npm run typecheck -w apps/frontend && npm run typecheck -w apps/mcp-server",
-    "test": "npm test -w apps/backend && npm test -w apps/mcp-server"
+    "test": "npm test -w apps/backend && npm test -w apps/frontend && npm test -w apps/mcp-server"
   }
 }

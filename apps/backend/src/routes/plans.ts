@@ -16,6 +16,7 @@ import type {
 import { db, parseJson, toJson } from "../db/index.js";
 import { exerciseTypeError, isValidExerciseType } from "../exerciseType.js";
 import { applyProgression } from "../progress.js";
+import { loadLastPerformance } from "../lastPerformance.js";
 import { requireAuth } from "../middleware/auth.js";
 
 interface PlanRow {
@@ -99,6 +100,7 @@ function loadPlanDetail(planId: number): PlanDetail | null {
     return {
       ...rowToPlanItem(itemRow),
       sets: setRows.map(rowToPlanItemSet),
+      last: loadLastPerformance(itemRow, planId),
     };
   });
 

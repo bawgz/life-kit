@@ -36,6 +36,7 @@ export default function Plans() {
         const list = await api.listPlans();
         const details = await Promise.all(list.map((p) => api.getPlan(p.id)));
         if (!cancelled) setPlans(details);
+        void api.listSessions().catch(() => {}); // saves History for offline
       } catch (e) {
         if (!cancelled)
           setError(e instanceof ApiError ? e.message : "Failed to load workouts");

@@ -1,10 +1,10 @@
 import type { FastifyInstance } from "fastify";
 import type {
   CreateSessionItemRequest,
+  CreateSessionItemSnapshot,
   CreateSessionItemSetRequest,
   CreateSessionRequest,
   ExerciseType,
-  LastPerformance,
   Session,
   SessionDetail,
   SessionItem,
@@ -19,7 +19,9 @@ import {
   recalculateAfterPainEdit,
   recalculateAfterSetEdit,
 } from "../progress.js";
+import { loadLastPerformance } from "../lastPerformance.js";
 import { requireAuth } from "../middleware/auth.js";
+import { addIdempotency } from "../middleware/idempotency.js";
 
 interface SessionRow {
   id: number;
@@ -128,43 +130,6 @@ const SESSION_WITH_PLAN = `
   LEFT JOIN plans p2 ON p2.id = sw.plan_id
 `;
 
-/**
- * The most recent earlier session where this exercise was logged. Prefers the
- * same plan, whose numbers the goal is built from (a heavy and a light day can
- * share an exercise name).
- */
-function loadLastPerformance(
-  session: SessionRow,
-  planId: number | null,
-  item: SessionItemRow
-): LastPerformance | null {
-  const last = db
-    .prepare<unknown[], { item_id: number; session_id: number; date: string }>(
-      `SELECT si.id AS item_id, s.id AS session_id, s.date
-       FROM session_items si
-       JOIN sessions s ON s.id = si.session_id
-       LEFT JOIN scheduled_workouts sw ON sw.id = s.scheduled_workout_id
-       WHERE lower(trim(si.name)) = lower(trim(?))
-         AND si.exercise_type = ?
-         AND (s.date < ? OR (s.date = ? AND s.id < ?))
-         AND EXISTS (SELECT 1 FROM session_item_sets x WHERE x.session_item_id = si.id
-                     AND (x.reps IS NOT NULL OR x.duration_seconds IS NOT NULL))
-       ORDER BY COALESCE(s.plan_id, sw.plan_id) IS ? DESC, s.date DESC, s.id DESC
-       LIMIT 1`
-    )
-    .get(item.name, item.exercise_type, session.date, session.date, session.id, planId);
-  if (!last) return null;
-  const sets = db
-    .prepare<[number], LastPerformance["sets"][number]>(
-      `SELECT set_number AS setNumber, reps, weight, duration_seconds AS durationSeconds
-       FROM session_item_sets
-       WHERE session_item_id = ? AND (reps IS NOT NULL OR duration_seconds IS NOT NULL)
-       ORDER BY set_number`
-    )
-    .all(last.item_id);
-  return { sessionId: last.session_id, date: last.date, sets };
-}
-
 function loadSessionDetail(sessionId: number): SessionDetail | null {
   const sessionRow = db
     .prepare<[number], SessionRow>(`${SESSION_WITH_PLAN} WHERE s.id = ?`)
@@ -186,20 +151,20 @@ function loadSessionDetail(sessionId: number): SessionDetail | null {
 
   const itemRows = db
     .prepare<[number], SessionItemRow>(
-      "SELECT * FROM session_items WHERE session_id = ? ORDER BY order_index"
+      "SELECT * FROM session_items WHERE session_id = ? ORDER BY order_index, id"
     )
     .all(sessionId);
 
   const items = itemRows.map((itemRow) => {
     const setRows = db
       .prepare<[number], SessionItemSetRow>(
-        "SELECT * FROM session_item_sets WHERE session_item_id = ? ORDER BY set_number"
+        "SELECT * FROM session_item_sets WHERE session_item_id = ? ORDER BY set_number, id"
       )
       .all(itemRow.id);
     return {
       ...rowToSessionItem(itemRow),
       sets: setRows.map(rowToSessionItemSet),
-      last: loadLastPerformance(sessionRow, planId, itemRow),
+      last: loadLastPerformance(itemRow, planId, sessionRow),
       progressNote: sessionRow.completed_at
         ? null
         : (noteStmt.get(planId, itemRow.name)?.progress_note ?? null),
@@ -209,9 +174,35 @@ function loadSessionDetail(sessionId: number): SessionDetail | null {
   return { ...rowToSession(sessionRow), items };
 }
 
+/** A plan's exercises and targets as they are now, to start a session with. */
+function planSnapshot(planId: number): CreateSessionItemSnapshot[] {
+  const setsStmt = db.prepare<[number], PlanItemSetRow>(
+    "SELECT * FROM plan_item_sets WHERE plan_item_id = ? ORDER BY set_number"
+  );
+  return db
+    .prepare<[number], PlanItemRow>(
+      "SELECT * FROM plan_items WHERE plan_id = ? ORDER BY order_index"
+    )
+    .all(planId)
+    .map((item) => ({
+      name: item.name,
+      exerciseType: item.exercise_type,
+      orderIndex: item.order_index,
+      notes: item.notes,
+      sets: setsStmt.all(item.id).map((set) => ({
+        setNumber: set.set_number,
+        targetReps: set.target_reps,
+        targetWeight: set.target_weight,
+        targetDurationSeconds: set.target_duration_seconds,
+        targetDistanceMeters: set.target_distance_meters,
+      })),
+    }));
+}
+
 export function registerSessionRoutes(root: FastifyInstance): void {
   root.register(async (app) => {
   app.addHook("preHandler", requireAuth);
+  addIdempotency(app); // the app saves workouts offline and retries until they arrive
 
   app.get<{ Querystring: { from?: string; to?: string } }>(
     "/api/sessions",
@@ -233,15 +224,28 @@ export function registerSessionRoutes(root: FastifyInstance): void {
         scheduledWorkoutId,
         planId,
         date,
+        startedAt,
+        items,
         notes,
         painDuring,
         painAfter,
         painNextMorning,
       } = request.body;
       if (!date) return reply.code(400).send({ error: "date is required" });
+      if (items?.some((i) => !isValidExerciseType(i.exerciseType))) {
+        return reply.code(400).send(exerciseTypeError);
+      }
 
       const sessionId = db.transaction(() => {
         let effectivePlanId = planId ?? null;
+        // A workout synced later can outlive its template. Keep the workout.
+        if (
+          items &&
+          effectivePlanId &&
+          !db.prepare("SELECT 1 FROM plans WHERE id = ?").get(effectivePlanId)
+        ) {
+          effectivePlanId = null;
+        }
         if (!effectivePlanId && scheduledWorkoutId) {
           const scheduled = db
             .prepare<[number], { plan_id: number | null }>(
@@ -262,7 +266,7 @@ export function registerSessionRoutes(root: FastifyInstance): void {
             scheduledWorkoutId ?? null,
             effectivePlanId,
             date,
-            new Date().toISOString(),
+            startedAt ?? new Date().toISOString(),
             notes ?? null,
             painDuring ?? null,
             painAfter ?? null,
@@ -270,18 +274,11 @@ export function registerSessionRoutes(root: FastifyInstance): void {
           );
         const id = Number(result.lastInsertRowid);
 
-        if (effectivePlanId) {
+        if (items || effectivePlanId) {
           // Pre-populate items AND their target sets from the plan. Target
           // sets are placeholder rows (no actuals, no completed_at) that the
           // client fills in as the workout progresses.
-          const planItems = db
-            .prepare<[number], PlanItemRow>(
-              "SELECT * FROM plan_items WHERE plan_id = ? ORDER BY order_index"
-            )
-            .all(effectivePlanId);
-          const planSetsStmt = db.prepare<[number], PlanItemSetRow>(
-            "SELECT * FROM plan_item_sets WHERE plan_item_id = ? ORDER BY set_number"
-          );
+          const startItems = items ?? planSnapshot(effectivePlanId!);
           const insertItem = db.prepare(
             `INSERT INTO session_items (session_id, name, exercise_type, order_index, notes)
              VALUES (?, ?, ?, ?, ?)`
@@ -292,23 +289,23 @@ export function registerSessionRoutes(root: FastifyInstance): void {
                 target_duration_seconds, target_distance_meters)
              VALUES (?, ?, ?, ?, ?, ?)`
           );
-          for (const planItem of planItems) {
+          for (const item of startItems) {
             const itemResult = insertItem.run(
               id,
-              planItem.name,
-              planItem.exercise_type,
-              planItem.order_index,
-              planItem.notes
+              item.name,
+              item.exerciseType,
+              item.orderIndex,
+              item.notes
             );
             const sessionItemId = Number(itemResult.lastInsertRowid);
-            for (const planSet of planSetsStmt.all(planItem.id)) {
+            for (const set of item.sets) {
               insertSet.run(
                 sessionItemId,
-                planSet.set_number,
-                planSet.target_reps,
-                planSet.target_weight,
-                planSet.target_duration_seconds,
-                planSet.target_distance_meters
+                set.setNumber,
+                set.targetReps,
+                set.targetWeight,
+                set.targetDurationSeconds,
+                set.targetDistanceMeters
               );
             }
           }

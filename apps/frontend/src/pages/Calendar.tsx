@@ -57,6 +57,7 @@ export default function Calendar() {
 
   async function startWorkout(w: ScheduledWorkout) {
     const session = await api.createSession({
+      planId: w.planId,
       scheduledWorkoutId: w.id,
       date: w.scheduledDate,
     });

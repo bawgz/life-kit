@@ -58,7 +58,11 @@ export interface PlanItemSet {
 
 /** A plan with its items and per-set targets nested, for GET /plans/:id. */
 export interface PlanDetail extends Plan {
-  items: (PlanItem & { sets: PlanItemSet[] })[];
+  items: (PlanItem & {
+    sets: PlanItemSet[];
+    /** The latest time this was logged, preferring this plan; null if never. */
+    last: LastPerformance | null;
+  })[];
 }
 
 export interface ScheduledWorkout {
@@ -277,10 +281,25 @@ export interface CreateSessionRequest {
   scheduledWorkoutId?: Id | null;
   planId?: Id | null; // if set (and no scheduledWorkoutId), pre-populate items from this plan
   date: ISODate;
+  startedAt?: ISODateTime; // defaults to now; set when a workout started offline is synced later
+  /** The exact exercises to start with, instead of copying the plan as it is now. */
+  items?: CreateSessionItemSnapshot[];
   notes?: string | null;
   painDuring?: number | null;
   painAfter?: number | null;
   painNextMorning?: number | null;
+}
+
+/** An exercise as it stood in the plan when a workout was started offline. */
+export interface CreateSessionItemSnapshot {
+  name: string;
+  exerciseType: ExerciseType;
+  orderIndex: number;
+  notes: string | null;
+  sets: Pick<
+    SessionItemSet,
+    "setNumber" | "targetReps" | "targetWeight" | "targetDurationSeconds" | "targetDistanceMeters"
+  >[];
 }
 
 export interface UpdateSessionRequest {

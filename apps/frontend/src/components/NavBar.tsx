@@ -20,7 +20,7 @@ export default function NavBar() {
           >
             History
           </NavLink>
-          <button className="signout" onClick={() => logout()}>
+          <button className="signout" onClick={() => logout().catch((e: Error) => window.alert(e.message))}>
             Out
           </button>
         </div>

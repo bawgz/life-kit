@@ -3,6 +3,7 @@ import { AuthProvider, useAuth } from "./auth.js";
 import ExerciseHistory from "./pages/ExerciseHistory.js";
 import Exercises from "./pages/Exercises.js";
 import KneeTrend from "./pages/KneeTrend.js";
+import StatusBanner from "./components/StatusBanner.js";
 import NavBar from "./components/NavBar.js";
 import Login from "./pages/Login.js";
 import Plans from "./pages/Plans.js";
@@ -19,6 +20,7 @@ function AppRoutes() {
   return (
     <>
       <NavBar />
+      <StatusBanner />
       <main className="content">
         <Routes>
           <Route path="/" element={<Plans />} />

@@ -129,6 +129,21 @@ docker compose down
 (add `-v` only if you intentionally want to wipe the SQLite volume — don't do
 this casually, it deletes all workout data)
 
+### Phone app and offline logging
+
+The web app installs from the browser: Share → Add to Home Screen on iPhone,
+or menu → Install app on Android. An installed app keeps its own login and data.
+
+- **The app itself** is saved by a service worker (`apps/frontend/sw.template.js`,
+  filled in by `vite.config.ts`). A deploy shows as "A new version is ready".
+- **Workouts** save on the device first and then sync in order
+  (`apps/frontend/src/offline.ts`). POSTs carry an `Idempotency-Key` so retries
+  can't add duplicates (`apps/backend/src/middleware/idempotency.ts`).
+- Editing templates still needs a connection.
+
+The service worker only runs in a production build, so to try it locally use
+`npm run build -w apps/frontend && npm run preview -w apps/frontend`.
+
 ### Backups
 
 `.github/workflows/backup.yml` copies the live database to a Google Cloud

@@ -102,3 +102,13 @@ CREATE TABLE IF NOT EXISTS login_sessions (
   token_hash TEXT PRIMARY KEY,
   expires_at INTEGER NOT NULL -- epoch milliseconds
 );
+
+-- Answers to POSTs sent with an Idempotency-Key, so a retry after a dropped
+-- connection gets the first answer instead of adding a duplicate.
+-- See src/middleware/idempotency.ts.
+CREATE TABLE IF NOT EXISTS idempotent_responses (
+  key TEXT PRIMARY KEY,
+  status INTEGER NOT NULL,
+  body TEXT NOT NULL,
+  created_at INTEGER NOT NULL -- epoch milliseconds
+);
