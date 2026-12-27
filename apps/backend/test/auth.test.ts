@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { after, describe, it } from "node:test";
 import { API_TOKEN, PASSWORD, app, closeApp } from "./helpers.js";
+
+const { db } = await import("../src/db/index.js");
 
 after(closeApp);
 
@@ -67,6 +70,40 @@ describe("auth", () => {
 
     const after = await app.inject({ method: "GET", url: "/api/plans", headers: { cookie } });
     assert.equal(after.statusCode, 401);
+  });
+
+  it("keeps a login across a restart, until the password changes or it expires", async () => {
+    const login = await app.inject({
+      method: "POST",
+      url: "/api/auth/login",
+      payload: { password: PASSWORD },
+    });
+    const cookie = sessionCookie(login.headers["set-cookie"]);
+    const token = cookie.split("=")[1];
+
+    // A separate process on the same database is what a restarted server is.
+    const validAfterRestart = (env: object = {}) =>
+      execFileSync(
+        process.execPath,
+        [
+          "--import",
+          "tsx",
+          "--input-type=module",
+          "-e",
+          `const { isValidSession } = await import("./src/auth/sessions.ts");
+           process.stdout.write(String(isValidSession(process.env.TOKEN)));`,
+        ],
+        { env: { ...process.env, TOKEN: token, ...env }, encoding: "utf-8" }
+      );
+    assert.equal(validAfterRestart(), "true");
+    assert.equal(validAfterRestart({ ADMIN_PASSWORD_HASH: "changed" }), "false");
+
+    const stored = db.prepare("SELECT token_hash FROM login_sessions").all();
+    assert.ok(!JSON.stringify(stored).includes(token), "the raw token is never stored");
+
+    db.prepare("UPDATE login_sessions SET expires_at = ?").run(Date.now() - 1);
+    const me = await app.inject({ method: "GET", url: "/api/auth/me", headers: { cookie } });
+    assert.equal(me.statusCode, 401);
   });
 
   it("/api/auth/me is 401 without a session", async () => {

@@ -96,3 +96,9 @@ CREATE TABLE IF NOT EXISTS session_item_sets (
 );
 
 CREATE INDEX IF NOT EXISTS idx_session_item_sets_session_item ON session_item_sets(session_item_id);
+
+-- Browser logins (not workout sessions). See src/auth/sessions.ts.
+CREATE TABLE IF NOT EXISTS login_sessions (
+  token_hash TEXT PRIMARY KEY,
+  expires_at INTEGER NOT NULL -- epoch milliseconds
+);
