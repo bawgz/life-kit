@@ -457,7 +457,8 @@ textarea {
   background: var(--cream);
   border: 1px solid var(--line);
   border-radius: 999px;
-  padding: 0.35rem 0.65rem;
+  padding: 0.35rem 0.55rem;
+  min-width: 2rem;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -981,4 +982,11 @@ textarea {
   font-family: var(--mono);
   font-size: 0.8rem;
   color: var(--dim);
+}
+
+/* Countdown lives in the time input itself; lock it while running/paused. */
+input.timer-counting {
+  font-weight: 700;
+  text-align: center;
+  opacity: 1;
 }

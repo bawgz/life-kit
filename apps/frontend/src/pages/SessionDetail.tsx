@@ -693,10 +693,11 @@ export default function SessionDetail() {
                 />
                 {timed ? (
                   <input
-                    className="mono"
+                    className={`mono${timerForSet ? " timer-counting" : ""}`}
                     placeholder="0:45"
                     aria-label={`${item.name} set ${set.setNumber} time`}
-                    value={f.time}
+                    value={timerForSet ? durationInputValue(timerForSet.remaining) : f.time}
+                    disabled={!!timerForSet}
                     onChange={(e) => setSetField(set.id, "time", e.target.value)}
                     onBlur={() => saveSet(item, set)}
                   />
@@ -725,9 +726,7 @@ export default function SessionDetail() {
                           : `Start timer for ${item.name} set ${set.setNumber}`
                       }
                     >
-                      {timerForSet
-                        ? `${timerForSet.running ? "⏸" : "▶"} ${durationInputValue(timerForSet.remaining)}`
-                        : "▶ Start"}
+                      {timerForSet?.running ? "⏸" : "▶"}
                     </button>
                     {timerForSet && (
                       <button
