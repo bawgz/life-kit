@@ -114,9 +114,23 @@ export interface SessionItemSet {
   targetDistanceMeters: number | null;
 }
 
+/** What was logged for an exercise in an earlier session. */
+export interface LastPerformance {
+  sessionId: Id;
+  date: ISODate;
+  /** Logged sets only. */
+  sets: Pick<SessionItemSet, "setNumber" | "reps" | "weight" | "durationSeconds">[];
+}
+
 /** A session with its items and sets nested, for GET /sessions/:id. */
 export interface SessionDetail extends Session {
-  items: (SessionItem & { sets: SessionItemSet[] })[];
+  items: (SessionItem & {
+    sets: SessionItemSet[];
+    /** The previous time from the same plan, else from any session; null if never logged. */
+    last: LastPerformance | null;
+    /** Why the plan's current targets are what they are; null once the session is finished. */
+    progressNote: string | null;
+  })[];
 }
 
 // ---- API request bodies ----

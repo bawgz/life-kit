@@ -556,6 +556,10 @@ textarea {
   font-variant-numeric: tabular-nums;
 }
 
+.timer-dock.rest .timer-dock-time {
+  font-size: 3rem;
+}
+
 .timer-dock.paused .timer-dock-time {
   color: var(--dim);
 }
@@ -975,6 +979,11 @@ textarea {
 .exercise-goal {
   margin: 0.15rem 0 0.4rem;
   font-size: 0.95rem;
+}
+
+.exercise-last {
+  margin: -0.2rem 0 0.4rem;
+  font-size: 0.88rem;
 }
 
 .exercise-goal > .mono {

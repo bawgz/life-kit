@@ -4,6 +4,7 @@ import type {
   CreateSessionItemSetRequest,
   CreateSessionRequest,
   ExerciseType,
+  LastPerformance,
   Session,
   SessionDetail,
   SessionItem,
@@ -127,11 +128,61 @@ const SESSION_WITH_PLAN = `
   LEFT JOIN plans p2 ON p2.id = sw.plan_id
 `;
 
+/**
+ * The most recent earlier session where this exercise was logged. Prefers the
+ * same plan, whose numbers the goal is built from (a heavy and a light day can
+ * share an exercise name).
+ */
+function loadLastPerformance(
+  session: SessionRow,
+  planId: number | null,
+  item: SessionItemRow
+): LastPerformance | null {
+  const last = db
+    .prepare<unknown[], { item_id: number; session_id: number; date: string }>(
+      `SELECT si.id AS item_id, s.id AS session_id, s.date
+       FROM session_items si
+       JOIN sessions s ON s.id = si.session_id
+       LEFT JOIN scheduled_workouts sw ON sw.id = s.scheduled_workout_id
+       WHERE lower(trim(si.name)) = lower(trim(?))
+         AND si.exercise_type = ?
+         AND (s.date < ? OR (s.date = ? AND s.id < ?))
+         AND EXISTS (SELECT 1 FROM session_item_sets x WHERE x.session_item_id = si.id
+                     AND (x.reps IS NOT NULL OR x.duration_seconds IS NOT NULL))
+       ORDER BY COALESCE(s.plan_id, sw.plan_id) IS ? DESC, s.date DESC, s.id DESC
+       LIMIT 1`
+    )
+    .get(item.name, item.exercise_type, session.date, session.date, session.id, planId);
+  if (!last) return null;
+  const sets = db
+    .prepare<[number], LastPerformance["sets"][number]>(
+      `SELECT set_number AS setNumber, reps, weight, duration_seconds AS durationSeconds
+       FROM session_item_sets
+       WHERE session_item_id = ? AND (reps IS NOT NULL OR duration_seconds IS NOT NULL)
+       ORDER BY set_number`
+    )
+    .all(last.item_id);
+  return { sessionId: last.session_id, date: last.date, sets };
+}
+
 function loadSessionDetail(sessionId: number): SessionDetail | null {
   const sessionRow = db
     .prepare<[number], SessionRow>(`${SESSION_WITH_PLAN} WHERE s.id = ?`)
     .get(sessionId);
   if (!sessionRow) return null;
+
+  const planId =
+    sessionRow.plan_id ??
+    db
+      .prepare<[number], { plan_id: number | null }>(
+        "SELECT plan_id FROM scheduled_workouts WHERE id = ?"
+      )
+      .get(sessionRow.scheduled_workout_id ?? -1)?.plan_id ??
+    null;
+  const noteStmt = db.prepare<[number | null, string], { progress_note: string | null }>(
+    `SELECT progress_note FROM plan_items
+     WHERE plan_id = ? AND lower(trim(name)) = lower(trim(?)) LIMIT 1`
+  );
 
   const itemRows = db
     .prepare<[number], SessionItemRow>(
@@ -148,6 +199,10 @@ function loadSessionDetail(sessionId: number): SessionDetail | null {
     return {
       ...rowToSessionItem(itemRow),
       sets: setRows.map(rowToSessionItemSet),
+      last: loadLastPerformance(sessionRow, planId, itemRow),
+      progressNote: sessionRow.completed_at
+        ? null
+        : (noteStmt.get(planId, itemRow.name)?.progress_note ?? null),
     };
   });
 

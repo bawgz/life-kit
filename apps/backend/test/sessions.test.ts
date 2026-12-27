@@ -259,3 +259,52 @@ describe("session items and sets", () => {
     assert.equal(untouched.body.items[0].sets[0].reps, null);
   });
 });
+
+describe("last time's numbers", () => {
+  const log = (s: SessionDetail, reps: number, weight: number) =>
+    api("POST", `/api/sessions/${s.id}/items/${s.items[0].id}/sets`, { setNumber: 1, reps, weight });
+  const planWith = (name: string) =>
+    createPlan({
+      items: [{ name, orderIndex: 0, sets: [{ setNumber: 1, targetReps: 5, targetWeight: 100 }] }],
+    });
+
+  it("is null the first time, then the latest earlier logged session", async () => {
+    const plan = await planWith("Row A");
+    const first = await startSession({ planId: plan.id, date: "2030-06-01" });
+    assert.equal(first.items[0].last, null);
+    await log(first, 5, 100);
+    await startSession({ planId: plan.id, date: "2030-06-03" }); // never logged: skipped
+    const later = await startSession({ planId: plan.id, date: "2030-06-09" });
+    await log(later, 9, 100);
+
+    const s = await startSession({ planId: plan.id, date: "2030-06-05" });
+    assert.deepEqual(s.items[0].last, {
+      sessionId: first.id,
+      date: "2030-06-01",
+      sets: [{ setNumber: 1, reps: 5, weight: 100, durationSeconds: null }],
+    });
+  });
+
+  it("prefers the same plan, else falls back to any session", async () => {
+    const heavy = await planWith("Row B");
+    const light = await planWith(" row b ");
+    await log(await startSession({ planId: heavy.id, date: "2030-06-01" }), 5, 150);
+    const s = await startSession({ planId: light.id, date: "2030-06-02" });
+    assert.equal(s.items[0].last?.sets[0].weight, 150);
+    await log(s, 12, 80);
+    const next = await startSession({ planId: heavy.id, date: "2030-06-03" });
+    assert.equal(next.items[0].last?.sets[0].weight, 150);
+  });
+
+  it("includes the plan's progress note until the session is finished", async () => {
+    const plan = await planWith("Row C");
+    const first = await startSession({ planId: plan.id, date: "2030-06-01" });
+    await log(first, 5, 100);
+    const done = await api<SessionDetail>("PATCH", `/api/sessions/${first.id}`, {
+      completedAt: "2030-06-01T18:00:00.000Z",
+    });
+    assert.equal(done.body.items[0].progressNote, null);
+    const s = await startSession({ planId: plan.id, date: "2030-06-05" });
+    assert.match(s.items[0].progressNote ?? "", /^Jun 1: hit every target/);
+  });
+});

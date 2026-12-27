@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import type {
   ExerciseType,
+  LastPerformance,
   SessionDetail as SessionDetailType,
   SessionItemSet as SetType,
 } from "@life-kit/shared";
@@ -224,6 +225,25 @@ function prettyDate(iso: string): string {
   });
 }
 
+function shortDate(iso: string): string {
+  return new Date(`${iso}T12:00:00`).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+  });
+}
+
+/** Last time's sets on one line, in the same style as the goal. */
+function formatLast(last: LastPerformance, type: ExerciseType): string {
+  return formatPrescription(
+    last.sets.map((s) => ({
+      targetReps: s.reps,
+      targetWeight: s.weight,
+      targetDurationSeconds: s.durationSeconds,
+    })),
+    type
+  );
+}
+
 function workoutText(s: SessionDetailType): string {
   const lines = [`${s.planName ?? "Workout"} — ${s.date}`];
   for (const item of s.items) {
@@ -382,6 +402,151 @@ function TimerDock({
   );
 }
 
+/* ---------------- rest timer ---------------- */
+
+/** A rest that started when a set was logged. It ends at a clock time, so it can't drift. */
+interface Rest {
+  setId: number;
+  exercise: string;
+  endsAt: number;
+  totalSeconds: number;
+}
+
+const DEFAULT_REST_SECONDS = 90;
+const REST_STEP_SECONDS = 15;
+const REST_KEY = "lifekit:rest-seconds";
+
+/** Rest lengths Luke has picked, by exercise name. */
+function restPrefs(): Record<string, number> {
+  try {
+    return JSON.parse(localStorage.getItem(REST_KEY) ?? "{}") ?? {};
+  } catch {
+    return {};
+  }
+}
+
+const restName = (exercise: string) => exercise.trim().toLowerCase();
+
+function saveRestPref(exercise: string, seconds: number) {
+  try {
+    localStorage.setItem(
+      REST_KEY,
+      JSON.stringify({ ...restPrefs(), [restName(exercise)]: seconds })
+    );
+  } catch {
+    /* storage unavailable — the change still applies to this rest */
+  }
+}
+
+/** The next set to do after this one: later in the workout first, then any skipped. */
+function nextUnlogged(s: SessionDetailType, setId: number) {
+  const all = s.items.flatMap((item) => item.sets.map((set) => ({ item, set })));
+  const at = all.findIndex((x) => x.set.id === setId);
+  return [...all.slice(at + 1), ...all.slice(0, at + 1)].find((x) => !isLogged(x.set)) ?? null;
+}
+
+function RestDock({
+  rest,
+  next,
+  onAdjust,
+  onDone,
+  onClose,
+}: {
+  rest: Rest;
+  next: string | null;
+  onAdjust: (seconds: number) => void;
+  onDone: () => void;
+  onClose: () => void;
+}) {
+  const left = () => Math.max(0, Math.ceil((rest.endsAt - Date.now()) / 1000));
+  const [, tick] = useState(0);
+  const doneRef = useRef(onDone);
+  doneRef.current = onDone;
+
+  useEffect(() => {
+    const iv = setInterval(() => {
+      const remaining = left();
+      tick(remaining);
+      if (remaining === 0) {
+        clearInterval(iv);
+        doneRef.current();
+      }
+    }, 200);
+    return () => clearInterval(iv);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rest.endsAt]);
+
+  const remaining = left();
+  const over = remaining === 0;
+  useWakeLock(!over);
+  return (
+    <section className="timer-dock rest" aria-label="Rest timer">
+      <div className="timer-dock-inner">
+        <div className="timer-dock-head">
+          <span className="timer-dock-label">{next ? `Next: ${next}` : "Rest"}</span>
+          <span className="timer-dock-state">
+            {over ? "Rest over" : `Rest ${durationInputValue(rest.totalSeconds)}`}
+          </span>
+        </div>
+        <div className="timer-dock-time" role="timer">
+          {over ? "Go" : durationInputValue(remaining)}
+        </div>
+        <div className="timer-dock-bar" aria-hidden>
+          <span style={{ transform: `scaleX(${Math.min(1, remaining / rest.totalSeconds)})` }} />
+        </div>
+        <div className="timer-dock-actions">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => onAdjust(-REST_STEP_SECONDS)}
+            disabled={over || rest.totalSeconds <= REST_STEP_SECONDS}
+            aria-label="Rest 15 seconds less"
+          >
+            −0:15
+          </button>
+          <button type="button" className="btn btn-primary" onClick={onClose}>
+            {over ? "Close" : "Skip rest"}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => onAdjust(REST_STEP_SECONDS)}
+            aria-label="Rest 15 seconds more"
+          >
+            +0:15
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/** Keeps the screen on while `active`, or the phone locks and the beep is lost. */
+function useWakeLock(active: boolean) {
+  useEffect(() => {
+    if (!active || !("wakeLock" in navigator)) return;
+    let lock: WakeLockSentinel | null = null;
+    let stopped = false;
+    const acquire = async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const next = await navigator.wakeLock.request("screen");
+        if (stopped) void next.release();
+        else lock = next;
+      } catch {
+        /* refused, e.g. low battery — the timer still runs */
+      }
+    };
+    void acquire();
+    document.addEventListener("visibilitychange", acquire); // released when hidden
+    return () => {
+      stopped = true;
+      document.removeEventListener("visibilitychange", acquire);
+      void lock?.release();
+    };
+  }, [active]);
+}
+
 /* ---------------- page ---------------- */
 
 export default function SessionDetail() {
@@ -403,6 +568,8 @@ export default function SessionDetail() {
   const [askUnlogged, setAskUnlogged] = useState(false);
   const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle");
   const [timer, setTimer] = useState<ActiveTimer | null>(null);
+  const [rest, setRest] = useState<Rest | null>(null);
+  useWakeLock(!!timer?.running);
   const timerRef = useRef<ActiveTimer | null>(null);
   const endsAtRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -527,6 +694,52 @@ export default function SessionDetail() {
     return saved != null;
   }
 
+  /**
+   * Leaving a field saves edits to a logged set. An unlogged set waits for its
+   * Log button (the draft keeps what was typed), so changing the weight before
+   * lifting doesn't log the set or start the rest timer.
+   */
+  function leaveField(item: SessionItemDetail, set: SetType) {
+    const fields = formRef.current?.sets[set.id];
+    const invalid =
+      fields &&
+      (parseNum(fields.weight) === "invalid" || enteredAmount(item, fields) === "invalid");
+    if (isLogged(set) || invalid) void saveSet(item, set);
+  }
+
+  async function logSet(item: SessionItemDetail, set: SetType) {
+    ensureAudio(); // must happen in the tap for the rest beep to be allowed
+    const loggedAt = Date.now();
+    if (await saveSet(item, set)) startRest(item, set.id, loggedAt);
+  }
+
+  /* ---------------- rest timer controls ---------------- */
+
+  function startRest(item: SessionItemDetail, setId: number, from: number) {
+    const s = sessionRef.current;
+    // Not while a hold is being timed, after the last set, or when filling in an old workout.
+    if (!s || s.completedAt || timerRef.current || !nextUnlogged(s, setId)) return;
+    if (!s.startedAt || Date.now() - Date.parse(s.startedAt) > 12 * 3600 * 1000) return;
+    const seconds = restPrefs()[restName(item.name)] ?? DEFAULT_REST_SECONDS;
+    setRest({
+      setId,
+      exercise: item.name,
+      endsAt: from + seconds * 1000,
+      totalSeconds: seconds,
+    });
+  }
+
+  /** Changes this rest, and the length used for this exercise from now on. */
+  function adjustRest(seconds: number) {
+    if (!rest) return;
+    ensureAudio();
+    const totalSeconds = rest.totalSeconds + seconds;
+    saveRestPref(rest.exercise, totalSeconds);
+    // Once a rest is over, more time counts from now.
+    const base = seconds > 0 ? Math.max(rest.endsAt, Date.now()) : rest.endsAt;
+    setRest({ ...rest, totalSeconds, endsAt: base + seconds * 1000 });
+  }
+
   /* ---------------- set timer controls ---------------- */
 
   function ensureAudio() {
@@ -554,6 +767,7 @@ export default function SessionDetail() {
     }
     setError(null);
     ensureAudio();
+    setRest(null);
     finishingTimerRef.current = false;
     endsAtRef.current = Date.now() + total * 1000;
     setTimer({ itemId: item.id, setId: set.id, totalSeconds: total, remaining: total, running: true });
@@ -590,7 +804,9 @@ export default function SessionDetail() {
     const t = timerRef.current;
     endsAtRef.current = null;
     setTimer(null);
+    timerRef.current = null;
     if (!t) return;
+    const endedAt = Date.now();
     const held = early ? t.totalSeconds - t.remaining : t.totalSeconds;
     if (!early) playTimerDone(audioCtxRef.current);
     const s = sessionRef.current;
@@ -602,9 +818,10 @@ export default function SessionDetail() {
     const wRaw = parseNum(cur.weight);
     const w = wRaw === "invalid" ? set.weight : wRaw;
     setSetField(set.id, "time", durationInputValue(held));
-    await mutate(() =>
+    const saved = await mutate(() =>
       api.updateSet(sessionId, item.id, set.id, { weight: w, durationSeconds: held })
     );
+    if (saved) startRest(item, set.id, endedAt);
   }
 
   useEffect(() => {
@@ -625,30 +842,6 @@ export default function SessionDetail() {
     // finishTimer reads everything through refs, so it's stable across renders.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [timer?.running, timer?.setId]);
-
-  // Keep the screen on while counting, or the phone locks and the beep is lost.
-  useEffect(() => {
-    if (!timer?.running || !("wakeLock" in navigator)) return;
-    let lock: WakeLockSentinel | null = null;
-    let stopped = false;
-    const acquire = async () => {
-      if (document.visibilityState !== "visible") return;
-      try {
-        const next = await navigator.wakeLock.request("screen");
-        if (stopped) void next.release();
-        else lock = next;
-      } catch {
-        /* refused, e.g. low battery — the timer still runs */
-      }
-    };
-    void acquire();
-    document.addEventListener("visibilitychange", acquire); // released when hidden
-    return () => {
-      stopped = true;
-      document.removeEventListener("visibilitychange", acquire);
-      void lock?.release();
-    };
-  }, [timer?.running]);
 
   async function addSet(item: SessionItemDetail) {
     const next = item.sets.reduce((m, s) => Math.max(m, s.setNumber), 0) + 1;
@@ -826,11 +1019,12 @@ export default function SessionDetail() {
   const unlogged = unloggedSets(session, form);
   const timerItem = timer && session.items.find((i) => i.id === timer.itemId);
   const timerSet = timerItem?.sets.find((x) => x.id === timer?.setId);
+  const next = rest && nextUnlogged(session, rest.setId);
   const painOver =
     (form.painDuring ?? 0) > 3 || (form.painAfter ?? 0) > 3 || (form.painNextMorning ?? 0) > 3;
 
   return (
-    <div className={timer ? "with-timer-dock" : undefined}>
+    <div className={timer || rest ? "with-timer-dock" : undefined}>
       <div className="page-head">
         <p className="kicker">01 / Log</p>
         <h1 className="display">{session.planName ?? "Ad-hoc workout"}</h1>
@@ -867,6 +1061,13 @@ export default function SessionDetail() {
               Goal <span className="mono">{formatPrescription(item.sets, item.exerciseType)}</span>
             </p>
           )}
+          {item.last && (
+            <p className="exercise-last">
+              Last <span className="mono">{formatLast(item.last, item.exerciseType)}</span>{" "}
+              <span className="muted">· {shortDate(item.last.date)}</span>
+            </p>
+          )}
+          {item.progressNote && <p className="exercise-note">{item.progressNote}</p>}
           {item.notes && <p className="exercise-note">{item.notes}</p>}
 
           <div
@@ -896,7 +1097,7 @@ export default function SessionDetail() {
                   aria-label={`${item.name} set ${set.setNumber} ${weightLabel(item.exerciseType)}`}
                   value={f.weight}
                   onChange={(e) => setSetField(set.id, "weight", e.target.value)}
-                  onBlur={() => saveSet(item, set)}
+                  onBlur={() => leaveField(item, set)}
                 />
                 {timed ? (
                   <input
@@ -906,7 +1107,7 @@ export default function SessionDetail() {
                     value={timerForSet ? durationInputValue(timerForSet.remaining) : f.time}
                     disabled={!!timerForSet}
                     onChange={(e) => setSetField(set.id, "time", e.target.value)}
-                    onBlur={() => saveSet(item, set)}
+                    onBlur={() => leaveField(item, set)}
                   />
                 ) : (
                   <input
@@ -916,7 +1117,7 @@ export default function SessionDetail() {
                     aria-label={`${item.name} set ${set.setNumber} reps`}
                     value={f.reps}
                     onChange={(e) => setSetField(set.id, "reps", e.target.value)}
-                    onBlur={() => saveSet(item, set)}
+                    onBlur={() => leaveField(item, set)}
                   />
                 )}
                 {timed && (
@@ -941,7 +1142,7 @@ export default function SessionDetail() {
                   <button
                     type="button"
                     className="set-log"
-                    onClick={() => saveSet(item, set)}
+                    onClick={() => logSet(item, set)}
                     disabled={!!timerForSet || enteredAmount(item, f) == null}
                     aria-label={`Log ${item.name} set ${set.setNumber}`}
                   >
@@ -1091,6 +1292,15 @@ export default function SessionDetail() {
           onToggle={() => toggleTimer(timerItem, timerSet)}
           onReset={resetTimer}
           onLog={() => finishTimer(true)}
+        />
+      )}
+      {rest && !timer && (
+        <RestDock
+          rest={rest}
+          next={next ? `${next.item.name} · set ${next.set.setNumber}` : null}
+          onAdjust={adjustRest}
+          onDone={() => playTimerDone(audioCtxRef.current)}
+          onClose={() => setRest(null)}
         />
       )}
     </div>

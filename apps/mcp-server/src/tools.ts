@@ -492,7 +492,7 @@ export function registerTools(server: McpServer): void {
   server.registerTool(
     "get_session",
     {
-      description: "Get a session's full detail, including every item and logged set.",
+      description: "Get a session's full detail, including every item and logged set. Each item's 'last' is what was logged for that exercise the previous time.",
       inputSchema: { sessionId: z.number() },
     },
     async ({ sessionId }) => jsonResult(await api.get(`/api/sessions/${sessionId}`))
