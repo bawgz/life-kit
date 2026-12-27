@@ -333,6 +333,55 @@ function playTimerDone(ctx: AudioContext | null) {
   }
 }
 
+/**
+ * Controls for the running timer, pinned to the bottom of the screen: easy to
+ * read and tap mid-hold, and the set rows never have to make room for them.
+ */
+function TimerDock({
+  timer,
+  label,
+  onToggle,
+  onReset,
+  onLog,
+}: {
+  timer: ActiveTimer;
+  label: string;
+  onToggle: () => void;
+  onReset: () => void;
+  onLog: () => void;
+}) {
+  const elapsed = timer.totalSeconds - timer.remaining;
+  return (
+    <section className={`timer-dock${timer.running ? "" : " paused"}`} aria-label="Set timer">
+      <div className="timer-dock-inner">
+        <div className="timer-dock-head">
+          <span className="timer-dock-label">{label}</span>
+          <span className="timer-dock-state">
+            {timer.running ? `of ${durationInputValue(timer.totalSeconds)}` : "Paused"}
+          </span>
+        </div>
+        <div className="timer-dock-time" role="timer">
+          {durationInputValue(timer.remaining)}
+        </div>
+        <div className="timer-dock-bar" aria-hidden>
+          <span style={{ transform: `scaleX(${timer.remaining / timer.totalSeconds})` }} />
+        </div>
+        <div className="timer-dock-actions">
+          <button type="button" className="btn" onClick={onReset}>
+            Reset
+          </button>
+          <button type="button" className="btn btn-primary" onClick={onToggle}>
+            {timer.running ? "Pause" : "Resume"}
+          </button>
+          <button type="button" className="btn" onClick={onLog} disabled={elapsed < 1}>
+            Log {durationInputValue(elapsed)}
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 /* ---------------- page ---------------- */
 
 export default function SessionDetail() {
@@ -534,15 +583,16 @@ export default function SessionDetail() {
     setTimer(null);
   }
 
-  /** Timer hit zero: beep, then log the set at its full duration so the ✓ shows. */
-  async function finishTimer() {
+  /** Logs the held time: the full duration at zero (with a beep), or less if stopped early. */
+  async function finishTimer(early = false) {
     if (finishingTimerRef.current) return;
     finishingTimerRef.current = true;
     const t = timerRef.current;
     endsAtRef.current = null;
     setTimer(null);
     if (!t) return;
-    playTimerDone(audioCtxRef.current);
+    const held = early ? t.totalSeconds - t.remaining : t.totalSeconds;
+    if (!early) playTimerDone(audioCtxRef.current);
     const s = sessionRef.current;
     const f = formRef.current;
     const item = s?.items.find((i) => i.id === t.itemId);
@@ -551,9 +601,9 @@ export default function SessionDetail() {
     const cur = f.sets[set.id] ?? prefilledFields(set);
     const wRaw = parseNum(cur.weight);
     const w = wRaw === "invalid" ? set.weight : wRaw;
-    setSetField(set.id, "time", durationInputValue(t.totalSeconds));
+    setSetField(set.id, "time", durationInputValue(held));
     await mutate(() =>
-      api.updateSet(sessionId, item.id, set.id, { weight: w, durationSeconds: t.totalSeconds })
+      api.updateSet(sessionId, item.id, set.id, { weight: w, durationSeconds: held })
     );
   }
 
@@ -575,6 +625,30 @@ export default function SessionDetail() {
     // finishTimer reads everything through refs, so it's stable across renders.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [timer?.running, timer?.setId]);
+
+  // Keep the screen on while counting, or the phone locks and the beep is lost.
+  useEffect(() => {
+    if (!timer?.running || !("wakeLock" in navigator)) return;
+    let lock: WakeLockSentinel | null = null;
+    let stopped = false;
+    const acquire = async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const next = await navigator.wakeLock.request("screen");
+        if (stopped) void next.release();
+        else lock = next;
+      } catch {
+        /* refused, e.g. low battery — the timer still runs */
+      }
+    };
+    void acquire();
+    document.addEventListener("visibilitychange", acquire); // released when hidden
+    return () => {
+      stopped = true;
+      document.removeEventListener("visibilitychange", acquire);
+      void lock?.release();
+    };
+  }, [timer?.running]);
 
   async function addSet(item: SessionItemDetail) {
     const next = item.sets.reduce((m, s) => Math.max(m, s.setNumber), 0) + 1;
@@ -750,11 +824,13 @@ export default function SessionDetail() {
     form.painAfter != null ||
     form.painNextMorning != null;
   const unlogged = unloggedSets(session, form);
+  const timerItem = timer && session.items.find((i) => i.id === timer.itemId);
+  const timerSet = timerItem?.sets.find((x) => x.id === timer?.setId);
   const painOver =
     (form.painDuring ?? 0) > 3 || (form.painAfter ?? 0) > 3 || (form.painNextMorning ?? 0) > 3;
 
   return (
-    <div>
+    <div className={timer ? "with-timer-dock" : undefined}>
       <div className="page-head">
         <p className="kicker">01 / Log</p>
         <h1 className="display">{session.planName ?? "Ad-hoc workout"}</h1>
@@ -794,7 +870,7 @@ export default function SessionDetail() {
           {item.notes && <p className="exercise-note">{item.notes}</p>}
 
           <div
-            className={`set-row set-header${item.exerciseType === "timed" ? " has-timer" : ""}`}
+            className={`set-row set-header ${item.exerciseType === "timed" ? "has-timer" : "has-log"}`}
             aria-hidden
           >
             <span>Set</span>
@@ -811,7 +887,7 @@ export default function SessionDetail() {
             const confirming = confirmRemoveSet === set.id;
             const timerForSet = timer?.setId === set.id ? timer : null;
             return (
-              <div className={`set-row${timed ? " has-timer" : ""}`} key={set.id}>
+              <div className={`set-row ${timed ? "has-timer" : "has-log"}`} key={set.id}>
                 <span className="set-num">{set.setNumber}</span>
                 <input
                   className="mono"
@@ -844,32 +920,20 @@ export default function SessionDetail() {
                   />
                 )}
                 {timed && (
-                  <span className="timer-cell">
-                    <button
-                      type="button"
-                      className={`timer-btn${timerForSet ? (timerForSet.running ? " running" : " paused") : ""}`}
-                      onClick={() => toggleTimer(item, set)}
-                      aria-label={
-                        timerForSet
-                          ? timerForSet.running
-                            ? `Pause timer for ${item.name} set ${set.setNumber}`
-                            : `Resume timer for ${item.name} set ${set.setNumber}`
-                          : `Start timer for ${item.name} set ${set.setNumber}`
-                      }
-                    >
-                      {timerForSet?.running ? "⏸" : "▶"}
-                    </button>
-                    {timerForSet && (
-                      <button
-                        type="button"
-                        className="timer-reset"
-                        onClick={resetTimer}
-                        aria-label={`Reset timer for ${item.name} set ${set.setNumber}`}
-                      >
-                        ↺
-                      </button>
-                    )}
-                  </span>
+                  <button
+                    type="button"
+                    className={`timer-btn${timerForSet ? (timerForSet.running ? " running" : " paused") : ""}`}
+                    onClick={() => toggleTimer(item, set)}
+                    aria-label={
+                      timerForSet
+                        ? timerForSet.running
+                          ? `Pause timer for ${item.name} set ${set.setNumber}`
+                          : `Resume timer for ${item.name} set ${set.setNumber}`
+                        : `Start timer for ${item.name} set ${set.setNumber}`
+                    }
+                  >
+                    {timerForSet?.running ? "⏸\uFE0E" : "▶\uFE0E"}
+                  </button>
                 )}
                 {done ? (
                   <span className="set-done">✓</span>
@@ -1018,6 +1082,16 @@ export default function SessionDetail() {
         <p className="muted" style={{ marginTop: "0.5rem" }}>
           This deletes the session and every set in it. This can't be undone.
         </p>
+      )}
+
+      {timer && timerItem && timerSet && (
+        <TimerDock
+          timer={timer}
+          label={`${timerItem.name} · set ${timerSet.setNumber}`}
+          onToggle={() => toggleTimer(timerItem, timerSet)}
+          onReset={resetTimer}
+          onLog={() => finishTimer(true)}
+        />
       )}
     </div>
   );
