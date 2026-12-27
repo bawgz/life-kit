@@ -1,0 +1,93 @@
+name: Nightly backup
+
+# Copies the live database to a Google Cloud Storage bucket every night:
+#   nightly/<time>.sqlite.gz   deleted by the bucket after 30 days
+#   monthly/<yyyy-mm>.sqlite.gz   the month's first copy, deleted after a year
+#
+# It uses the same login and tunnel as deploy.yml. A failed run shows red in
+# the Actions tab and GitHub emails about it. Setup, restore steps and the
+# 60-day rule for scheduled runs are in README.md under "Backups".
+#
+# This repo is public, and so are its logs and artifacts: never print the
+# database's contents or upload it as an artifact.
+#
+# Repo Variables: BACKUP_BUCKET (the bucket's name, no gs://), plus the ones
+# deploy.yml uses. Skipped until BACKUP_BUCKET is set.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 9 * * *" # 3:17am Central (4:17am in summer)
+
+concurrency:
+  group: backup-production
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    if: vars.BACKUP_BUCKET != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      id-token: write
+    steps:
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Copy the database over the IAP tunnel
+        env:
+          SSH_KEY: ${{ secrets.GCP_SSH_PRIVATE_KEY }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+        run: |-
+          set -euo pipefail
+          key="$RUNNER_TEMP/deploy_key"
+          trap 'rm -f "$key"; kill "${tunnel:-}" 2>/dev/null || true' EXIT
+          install -m 600 /dev/null "$key"
+          printf '%s\n' "$SSH_KEY" > "$key"
+          gcloud compute start-iap-tunnel life-kit 22 \
+            --local-host-port=localhost:2222 \
+            --zone=us-central1-a \
+            --project=life-kit-509418 &
+          tunnel=$!
+          for i in $(seq 1 30); do
+            (echo > /dev/tcp/localhost/2222) 2>/dev/null && break
+            sleep 2
+          done
+          # A deploy may be restarting the app, so try for a few minutes.
+          for attempt in 1 2 3 4; do
+            if ssh -i "$key" -p 2222 \
+              -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+              -o ConnectTimeout=15 \
+              "$DEPLOY_USER@localhost" \
+              'cd ~/life-kit && docker compose exec -T backend node apps/backend/dist/backup.js' \
+              > "$RUNNER_TEMP/backup.sqlite.gz"; then
+              exit 0
+            fi
+            echo "Attempt $attempt failed"
+            [ "$attempt" = 4 ] || sleep 60
+          done
+          exit 1
+
+      - name: Check the copy that arrived
+        run: |-
+          set -euo pipefail
+          gunzip -c "$RUNNER_TEMP/backup.sqlite.gz" > "$RUNNER_TEMP/check.sqlite"
+          python3 - "$RUNNER_TEMP/check.sqlite" <<'PY'
+          import sqlite3, sys
+          result = sqlite3.connect(sys.argv[1]).execute("PRAGMA integrity_check").fetchone()[0]
+          sys.exit(None if result == "ok" else "The copy is damaged")
+          PY
+          rm "$RUNNER_TEMP/check.sqlite"
+
+      - name: Upload
+        env:
+          BUCKET: ${{ vars.BACKUP_BUCKET }}
+        run: |-
+          set -euo pipefail
+          file="$RUNNER_TEMP/backup.sqlite.gz"
+          gcloud storage cp "$file" "gs://$BUCKET/nightly/$(date -u +%Y-%m-%dT%H%M%SZ).sqlite.gz"
+          # Skipped if this month already has one.
+          gcloud storage cp --no-clobber "$file" "gs://$BUCKET/monthly/$(date -u +%Y-%m).sqlite.gz"

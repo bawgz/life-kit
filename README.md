@@ -129,6 +129,50 @@ docker compose down
 (add `-v` only if you intentionally want to wipe the SQLite volume — don't do
 this casually, it deletes all workout data)
 
+### Backups
+
+`.github/workflows/backup.yml` copies the live database to a Google Cloud
+Storage bucket every night at 09:17 UTC. The bucket deletes nightly copies
+after 30 days and monthly ones after a year (`infra/backup-lifecycle.json`).
+Each copy is checked before it's uploaded, and a failed run shows red in the
+Actions tab. Run it by hand from the Actions tab → "Nightly backup".
+
+GitHub pauses scheduled workflows in public repos after 60 days without a
+commit. It emails first; re-enable it from the Actions tab.
+
+**One-time setup** (from a machine logged in to `gcloud` as the project owner).
+`SA` must match the repo's `GCP_SERVICE_ACCOUNT` variable:
+```
+BUCKET=life-kit-509418-backups
+SA=github-deploy@life-kit-509418.iam.gserviceaccount.com
+
+gcloud storage buckets create gs://$BUCKET --project=life-kit-509418 \
+  --location=us-central1 --uniform-bucket-level-access --public-access-prevention
+gcloud storage buckets update gs://$BUCKET --lifecycle-file=infra/backup-lifecycle.json
+gcloud storage buckets add-iam-policy-binding gs://$BUCKET \
+  --member=serviceAccount:$SA --role=roles/storage.objectCreator
+gcloud storage buckets add-iam-policy-binding gs://$BUCKET \
+  --member=serviceAccount:$SA --role=roles/storage.objectViewer
+```
+Those roles let the workflow add and read copies, but not delete or overwrite
+them. Then set the repo variable `BACKUP_BUCKET` to the bucket's name (Settings →
+Secrets and variables → Actions → Variables); until then the workflow is skipped.
+
+**Restore** (the app is down for a few seconds). On your own machine:
+```
+gcloud storage ls "gs://life-kit-509418-backups/**"
+gcloud storage cp gs://life-kit-509418-backups/nightly/<file> .
+gcloud compute scp <file> life-kit:/tmp/ --zone=us-central1-a --tunnel-through-iap
+```
+Then SSH in, and as the `deploy` user:
+```
+cd ~/life-kit
+infra/restore.sh /tmp/<file>
+```
+It asks before replacing anything, refuses a damaged backup, and keeps the
+replaced database in the data volume as `life-kit.sqlite.before-restore-<time>`.
+Delete the file from `/tmp` afterwards.
+
 Production secrets live in `apps/backend/.env`, `apps/mcp-server/.env`, and the
 root `.env` (all gitignored, created by hand on the box — never committed).
 One gotcha: any `$` in a value in `apps/backend/.env` or `apps/mcp-server/.env`
