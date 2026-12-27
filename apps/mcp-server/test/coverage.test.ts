@@ -34,6 +34,8 @@ const TOOL_ROUTES: Record<string, string[]> = {
   delete_session_item: ["DELETE /api/sessions/:id/items/:itemId"],
   log_set: ["POST /api/sessions/:id/items/:itemId/sets"],
   update_session_set: ["PATCH /api/sessions/:id/items/:itemId/sets/:setId"],
+  list_exercises: ["GET /api/exercises"],
+  get_exercise_history: ["GET /api/exercises/history"],
   delete_session_set: ["DELETE /api/sessions/:id/items/:itemId/sets/:setId"],
 };
 

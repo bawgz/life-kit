@@ -1,4 +1,4 @@
-import type { ExerciseType } from "@life-kit/shared";
+import type { ExerciseType, LastPerformance } from "@life-kit/shared";
 
 export const EXERCISE_TYPE_LABELS: Record<ExerciseType, string> = {
   weighted: "Weighted",
@@ -10,6 +10,15 @@ export const EXERCISE_TYPE_LABELS: Record<ExerciseType, string> = {
 export function isoDate(d: Date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** "Sep 22", with the year if it isn't this year. */
+export function shortDate(iso: string): string {
+  return new Date(`${iso}T12:00:00`).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    ...(iso.slice(0, 4) !== isoDate().slice(0, 4) && { year: "numeric" }),
+  });
 }
 
 /** Seconds as "45s" or "1:30". */
@@ -133,4 +142,16 @@ export function formatPrescription(sets: TargetSet[], type: ExerciseType): strin
     return `${sets.length} × ${formatTarget({ ...sets[0], targetWeight: null }, type)} @ ${weights} lb`;
   }
   return sets.map((s) => formatTarget(s, type)).join(" · ");
+}
+
+/** Logged sets on one line, in the same style as a goal. */
+export function formatLoggedSets(sets: LastPerformance["sets"], type: ExerciseType): string {
+  return formatPrescription(
+    sets.map((s) => ({
+      targetReps: s.reps,
+      targetWeight: s.weight,
+      targetDurationSeconds: s.durationSeconds,
+    })),
+    type
+  );
 }

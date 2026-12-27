@@ -6,6 +6,9 @@ import type {
   CreateSessionItemRequest,
   CreateSessionItemSetRequest,
   CreateSessionRequest,
+  ExerciseHistory,
+  ExerciseSummary,
+  ExerciseType,
   Plan,
   PlanDetail,
   ProgressResult,
@@ -90,6 +93,13 @@ export const api = {
     request<ScheduledWorkout>("POST", "/scheduled-workouts", body),
   updateScheduledWorkout: (id: number, body: UpdateScheduledWorkoutRequest) =>
     request<ScheduledWorkout>("PATCH", `/scheduled-workouts/${id}`, body),
+
+  listExercises: () => request<ExerciseSummary[]>("GET", "/exercises"),
+  getExerciseHistory: (name: string, type?: ExerciseType) => {
+    const params = new URLSearchParams({ name });
+    if (type) params.set("type", type);
+    return request<ExerciseHistory>("GET", `/exercises/history?${params}`);
+  },
 
   listSessions: (from?: string, to?: string) => {
     const params = new URLSearchParams();

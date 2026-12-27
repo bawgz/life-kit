@@ -294,6 +294,17 @@ describe("session tools", () => {
     });
     assert.deepEqual(without.items.map((i: { name: string }) => i.name), ["Bench Press"]);
 
+    const exercises = await call("list_exercises");
+    assert.ok(exercises.some((e: { name: string }) => e.name === "Bench Press"));
+    const benchHistory = await call("get_exercise_history", {
+      name: "bench press",
+      exerciseType: "weighted",
+    });
+    const logged41 = benchHistory.sessions.find(
+      (s: { sessionId: number }) => s.sessionId === session.id
+    );
+    assert.equal(logged41.sets[0].reps, 4);
+
     const done = await call("update_session", {
       sessionId: session.id,
       completedAt: "2041-05-05T19:00:00.000Z",

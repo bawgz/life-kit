@@ -6,6 +6,8 @@ import type {
   SessionItemSet,
 } from "@life-kit/shared";
 import { ApiError, api } from "../api.js";
+import HistoryTabs from "../components/HistoryTabs.js";
+import { exerciseHistoryPath } from "../exerciseMetrics.js";
 import { ExerciseTypeBadge } from "../components/ExerciseFields.js";
 import {
   durationInputValue,
@@ -148,7 +150,12 @@ function HistoryCard({ session, refresh }: { session: Session; refresh: () => vo
               {detail.items.map((item) => (
                 <div key={item.id}>
                   <p className="history-exercise">
-                    {item.name} <ExerciseTypeBadge type={item.exerciseType} />
+                    {item.sets.some((s) => s.reps != null || s.durationSeconds != null) ? (
+                      <Link to={exerciseHistoryPath(item.name, item.exerciseType)}>{item.name}</Link>
+                    ) : (
+                      item.name
+                    )}{" "}
+                    <ExerciseTypeBadge type={item.exerciseType} />
                   </p>
                   <p className="history-sets">
                     {item.sets.map((s) =>
@@ -275,6 +282,7 @@ export default function Sessions() {
         </p>
         <h1 className="display">Sessions</h1>
       </div>
+      <HistoryTabs />
       {sessions.length === 0 ? (
         <p className="muted">No sessions yet. Start one from a plan to log your first workout.</p>
       ) : (

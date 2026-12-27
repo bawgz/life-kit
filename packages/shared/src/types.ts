@@ -133,6 +133,44 @@ export interface SessionDetail extends Session {
   })[];
 }
 
+// ---- Exercise history (GET /exercises, GET /exercises/history) ----
+
+/**
+ * The best single-set result per measure; null where it doesn't apply. For
+ * bodyweight and timed exercises, weight is added load.
+ */
+export interface ExerciseBests {
+  /** Estimated one-rep max in lb (Epley: weight × (1 + reps / 30)). Weighted only. */
+  e1rm: number | null;
+  weight: number | null;
+  reps: number | null;
+  durationSeconds: number | null;
+}
+
+/** An exercise that has been logged. Matched by name (ignoring case) and type. */
+export interface ExerciseSummary {
+  name: string;
+  exerciseType: ExerciseType;
+  sessionCount: number;
+  lastDate: ISODate;
+  best: ExerciseBests;
+}
+
+export interface ExerciseHistorySession {
+  sessionId: Id;
+  date: ISODate;
+  planName: string | null;
+  sets: LastPerformance["sets"];
+  best: ExerciseBests;
+  /** Measures that beat every earlier session. Empty for the first session. */
+  records: (keyof ExerciseBests)[];
+}
+
+export interface ExerciseHistory extends ExerciseSummary {
+  /** Oldest first. */
+  sessions: ExerciseHistorySession[];
+}
+
 // ---- API request bodies ----
 
 export interface CreatePlanItemSetInput {

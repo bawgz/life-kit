@@ -515,4 +515,32 @@ export function registerTools(server: McpServer): void {
       return jsonResult(await api.get(`/api/sessions${qs ? `?${qs}` : ""}`));
     }
   );
+
+  server.registerTool(
+    "list_exercises",
+    {
+      description:
+        "List every exercise that has been logged, most recent first, with session count, last date and all-time bests.",
+    },
+    async () => jsonResult(await api.get("/api/exercises"))
+  );
+
+  server.registerTool(
+    "get_exercise_history",
+    {
+      description:
+        "Get one exercise's full history across all plans, oldest first: every logged set, each session's bests (estimated one-rep max, weight, reps, hold time) and which were new records. Use this for progress questions instead of opening sessions one by one.",
+      inputSchema: {
+        name: z.string().describe("Exercise name, ignoring case; see list_exercises"),
+        exerciseType: exerciseTypeSchema
+          .optional()
+          .describe("Only needed if the same name was logged as more than one type"),
+      },
+    },
+    async ({ name, exerciseType }) => {
+      const params = new URLSearchParams({ name });
+      if (exerciseType) params.set("type", exerciseType);
+      return jsonResult(await api.get(`/api/exercises/history?${params}`));
+    }
+  );
 }

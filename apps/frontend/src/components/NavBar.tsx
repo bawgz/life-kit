@@ -1,8 +1,9 @@
-import { Link, NavLink } from "react-router-dom";
+import { Link, NavLink, useLocation } from "react-router-dom";
 import { useAuth } from "../auth.js";
 
 export default function NavBar() {
   const { logout } = useAuth();
+  const onExercises = useLocation().pathname.startsWith("/exercises"); // part of History
   return (
     <nav className="topnav">
       <div className="topnav-inner">
@@ -15,7 +16,7 @@ export default function NavBar() {
           </NavLink>
           <NavLink
             to="/sessions"
-            className={({ isActive }) => `tab${isActive ? " active" : ""}`}
+            className={({ isActive }) => `tab${isActive || onExercises ? " active" : ""}`}
           >
             History
           </NavLink>

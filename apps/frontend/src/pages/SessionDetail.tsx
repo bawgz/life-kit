@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import type {
   ExerciseType,
-  LastPerformance,
   SessionDetail as SessionDetailType,
   SessionItemSet as SetType,
 } from "@life-kit/shared";
@@ -12,9 +11,11 @@ import {
   amountLabel,
   durationInputValue,
   formatActual,
+  formatLoggedSets,
   formatPrescription,
   parseDuration,
   parseNum,
+  shortDate,
   weightLabel,
   weightPlaceholder,
 } from "../format.js";
@@ -223,25 +224,6 @@ function prettyDate(iso: string): string {
     month: "long",
     day: "numeric",
   });
-}
-
-function shortDate(iso: string): string {
-  return new Date(`${iso}T12:00:00`).toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-  });
-}
-
-/** Last time's sets on one line, in the same style as the goal. */
-function formatLast(last: LastPerformance, type: ExerciseType): string {
-  return formatPrescription(
-    last.sets.map((s) => ({
-      targetReps: s.reps,
-      targetWeight: s.weight,
-      targetDurationSeconds: s.durationSeconds,
-    })),
-    type
-  );
 }
 
 function workoutText(s: SessionDetailType): string {
@@ -1063,7 +1045,7 @@ export default function SessionDetail() {
           )}
           {item.last && (
             <p className="exercise-last">
-              Last <span className="mono">{formatLast(item.last, item.exerciseType)}</span>{" "}
+              Last <span className="mono">{formatLoggedSets(item.last.sets, item.exerciseType)}</span>{" "}
               <span className="muted">· {shortDate(item.last.date)}</span>
             </p>
           )}
