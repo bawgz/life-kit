@@ -363,7 +363,7 @@ export function registerTools(server: McpServer): void {
     "update_session",
     {
       description:
-        "Update a session's notes, knee-pain scores, or completion time. Pain can be recorded during the workout or added later (e.g. next-morning score). Setting completedAt on an unfinished session finishes it, which recalculates its plan's targets from what was logged (see progress_plan).",
+        "Update a session's notes, knee-pain scores, or completion time. Pain can be recorded during the workout or added later (e.g. next-morning score). Setting completedAt on an unfinished session finishes it, which recalculates its plan's targets from what was logged (see progress_plan). On the plan's latest finished session, adding or changing a pain score over 3/10 recalculates them again.",
       inputSchema: {
         sessionId: z.number(),
         notes: z.string().nullish(),
@@ -433,7 +433,7 @@ export function registerTools(server: McpServer): void {
     "update_session_set",
     {
       description:
-        "Correct a set already in a session (e.g. fix mistyped reps or weight). Use get_session to find the set's id.",
+        "Correct a set already in a session (e.g. fix mistyped reps or weight). Use get_session to find the set's id. Correcting a recent finished session recalculates that exercise's plan targets.",
       inputSchema: {
         sessionId: z.number(),
         sessionItemId: z.number(),

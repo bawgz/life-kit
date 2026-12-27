@@ -403,11 +403,26 @@ textarea {
   white-space: nowrap;
 }
 
-.set-pending {
+.set-done,
+.set-log {
+  min-width: 3.1rem;
+  text-align: center;
+}
+
+.set-log {
   font-family: var(--mono);
-  font-size: 0.75rem;
-  color: var(--dim);
-  white-space: nowrap;
+  font-size: 0.8rem;
+  color: var(--ink);
+  background: none;
+  border: 1.5px solid var(--ink);
+  border-radius: 6px;
+  padding: 0.5rem 0.4rem;
+  cursor: pointer;
+}
+
+.set-log:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 .set-remove {

@@ -5,6 +5,7 @@
 import type { ExerciseType, ProgressChange } from "@life-kit/shared";
 import { db } from "./db/index.js";
 import {
+  PAIN_LIMIT,
   progressItem,
   type HistorySession,
   type HistorySet,
@@ -22,6 +23,8 @@ interface ItemRow {
 
 interface HistoryItemRow {
   session_item_id: number;
+  session_id: number;
+  completed_at: string | null;
   date: string;
   pain_during: number | null;
   pain_after: number | null;
@@ -31,10 +34,25 @@ interface HistoryItemRow {
 /** How many past sessions the engine looks at (latest, plus one for the deload rule). */
 const HISTORY_DEPTH = 2;
 
-function loadHistory(planId: number, name: string): HistorySession[] {
+interface LoggedSession extends HistorySession {
+  sessionId: number;
+  completed: boolean;
+}
+
+type PainScores = Pick<HistoryItemRow, "pain_during" | "pain_after" | "pain_next_morning">;
+
+/** Highest pain score recorded, or null if none. */
+function maxPain(row: PainScores): number | null {
+  const pains = [row.pain_during, row.pain_after, row.pain_next_morning].filter(
+    (p): p is number => p != null
+  );
+  return pains.length ? Math.max(...pains) : null;
+}
+
+function loadHistory(planId: number, name: string): LoggedSession[] {
   const items = db
     .prepare<[number, string], HistoryItemRow>(
-      `SELECT si.id AS session_item_id, s.date,
+      `SELECT si.id AS session_item_id, s.id AS session_id, s.completed_at, s.date,
               s.pain_during, s.pain_after, s.pain_next_morning
        FROM session_items si
        JOIN sessions s ON s.id = si.session_id
@@ -51,17 +69,16 @@ function loadHistory(planId: number, name: string): HistorySession[] {
      FROM session_item_sets WHERE session_item_id = ? ORDER BY set_number`
   );
 
-  const history: HistorySession[] = [];
+  const history: LoggedSession[] = [];
   for (const row of items) {
     const sets = setsStmt.all(row.session_item_id);
     // Only sessions where this exercise was actually logged count.
     if (!sets.some((s) => s.reps != null || s.durationSeconds != null)) continue;
-    const pains = [row.pain_during, row.pain_after, row.pain_next_morning].filter(
-      (p): p is number => p != null
-    );
     history.push({
+      sessionId: row.session_id,
+      completed: row.completed_at != null,
       date: row.date,
-      maxPain: pains.length ? Math.max(...pains) : null,
+      maxPain: maxPain(row),
       sets,
     });
     if (history.length === HISTORY_DEPTH) break;
@@ -69,8 +86,14 @@ function loadHistory(planId: number, name: string): HistorySession[] {
   return history;
 }
 
-/** Recomputes every exercise's targets in a plan from its logged history. */
-export function applyProgression(planId: number): ProgressChange[] {
+/**
+ * Recomputes targets in a plan from its logged history: every exercise, or
+ * only those `include` accepts.
+ */
+export function applyProgression(
+  planId: number,
+  include: (name: string, history: LoggedSession[]) => boolean = () => true
+): ProgressChange[] {
   const plan = db
     .prepare<[number], { kind: string | null }>("SELECT kind FROM plans WHERE id = ?")
     .get(planId);
@@ -97,6 +120,8 @@ export function applyProgression(planId: number): ProgressChange[] {
   const changes: ProgressChange[] = [];
   db.transaction(() => {
     for (const item of items) {
+      const history = loadHistory(planId, item.name);
+      if (!include(item.name, history)) continue;
       const sets = setsStmt.all(item.id);
       const result = progressItem(
         {
@@ -108,7 +133,7 @@ export function applyProgression(planId: number): ProgressChange[] {
           sets,
         },
         plan.kind,
-        loadHistory(planId, item.name)
+        history
       );
       if (!result) continue;
 
@@ -129,4 +154,48 @@ export function applyProgression(planId: number): ProgressChange[] {
     }
   })();
   return changes;
+}
+
+const normalize = (name: string) => name.trim().toLowerCase();
+
+/**
+ * Re-applies progression after a finished session is corrected, but only
+ * where the correction can matter, so hand-edited targets aren't overwritten
+ * for nothing. `depth` is how many of the latest sessions the edited one must
+ * be among. A newer unfinished session wins: finishing it recalculates anyway.
+ */
+function recalculate(sessionId: number, depth: number, itemName?: string): void {
+  const session = db
+    .prepare<[number], { date: string; completed_at: string | null; plan_id: number | null }>(
+      `SELECT s.date, s.completed_at, COALESCE(s.plan_id, sw.plan_id) AS plan_id
+       FROM sessions s
+       LEFT JOIN scheduled_workouts sw ON sw.id = s.scheduled_workout_id
+       WHERE s.id = ?`
+    )
+    .get(sessionId);
+  if (!session?.completed_at || !session.plan_id) return;
+
+  applyProgression(session.plan_id, (name, history) => {
+    if (itemName != null && normalize(name) !== normalize(itemName)) return false;
+    const newer = history.filter(
+      (h) => h.date > session.date || (h.date === session.date && h.sessionId > sessionId)
+    );
+    return newer.length < depth && newer.every((h) => h.completed);
+  });
+}
+
+/** Call after an exercise's logged sets change. */
+export function recalculateAfterSetEdit(sessionId: number, itemName: string): void {
+  recalculate(sessionId, HISTORY_DEPTH, itemName);
+}
+
+/** Call after pain scores change (e.g. the next-morning score comes in). */
+export function recalculateAfterPainEdit(
+  sessionId: number,
+  before: PainScores,
+  after: PainScores
+): void {
+  const [a, b] = [maxPain(before), maxPain(after)];
+  if (a === b || Math.max(a ?? 0, b ?? 0) <= PAIN_LIMIT) return;
+  recalculate(sessionId, 1); // only the latest session's pain counts
 }

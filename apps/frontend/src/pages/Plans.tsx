@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import type { CreatePlanItemInput, PlanDetail as PlanDetailType } from "@life-kit/shared";
 import { api, ApiError } from "../api.js";
+import { isoDate } from "../format.js";
 import PresetSets from "../components/PresetSets.js";
 import {
   ExerciseDraftFields,
@@ -51,8 +52,7 @@ export default function Plans() {
     setStartingId(planId);
     setError(null);
     try {
-      const today = new Date().toISOString().slice(0, 10);
-      const session = await api.createSession({ planId, date: today });
+      const session = await api.createSession({ planId, date: isoDate() });
       navigate(`/sessions/${session.id}`);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Couldn't start workout");

@@ -96,6 +96,73 @@ describe("progression", () => {
   });
 });
 
+describe("recalculating after a finished session is corrected", () => {
+  const targets = async (planId: number) =>
+    (await api<PlanDetail>("GET", `/api/plans/${planId}`)).body.items.map((i) =>
+      i.sets.map((x) => [x.targetReps, x.targetWeight])
+    );
+  const finish = (id: number) =>
+    api("PATCH", `/api/sessions/${id}`, { completedAt: "2030-03-01T18:00:00.000Z" });
+  /** A finished leg day that hit every target: 5 reps → 6. */
+  async function finishedLegDay() {
+    const plan: PlanDetail = await createPlan({ kind: "legs" });
+    const s = await logWorkout(plan.id, 5, 135);
+    await finish(s.id);
+    assert.deepEqual((await targets(plan.id))[0], [[6, 135], [6, 135]]);
+    return { plan, s };
+  }
+  const setUrl = (s: SessionDetail, i = 0) =>
+    `/api/sessions/${s.id}/items/${s.items[0].id}/sets/${s.items[0].sets[i].id}`;
+
+  it("holds targets when next-morning pain is over the limit, and releases them if fixed", async () => {
+    const { plan, s } = await finishedLegDay();
+    await api("PATCH", `/api/sessions/${s.id}`, { painNextMorning: 5 });
+    assert.deepEqual((await targets(plan.id))[0], [[5, 135], [5, 135]]);
+    await api("PATCH", `/api/sessions/${s.id}`, { painNextMorning: 2 });
+    assert.deepEqual((await targets(plan.id))[0], [[6, 135], [6, 135]]);
+  });
+
+  it("leaves hand-edited targets alone when the pain score or note can't matter", async () => {
+    const { plan, s } = await finishedLegDay();
+    const item = plan.items[0];
+    await api("PATCH", `/api/plans/${plan.id}/items/${item.id}/sets/${item.sets[0].id}`, {
+      targetReps: 9,
+    });
+    await api("PATCH", `/api/sessions/${s.id}`, { painNextMorning: 2, notes: "fine" });
+    assert.deepEqual((await targets(plan.id))[0][0], [9, 135]);
+  });
+
+  it("recalculates when a logged set is corrected", async () => {
+    const { plan, s } = await finishedLegDay();
+    await api("PATCH", setUrl(s), { reps: 3 });
+    assert.deepEqual((await targets(plan.id))[0], [[5, 135], [6, 135]]);
+  });
+
+  it("ignores pain on a session that isn't the latest", async () => {
+    const { plan, s } = await finishedLegDay();
+    const later = await logWorkout(plan.id, 6, 135, "2030-03-08");
+    await finish(later.id);
+    const before = await targets(plan.id);
+    await api("PATCH", `/api/sessions/${s.id}`, { painNextMorning: 8 });
+    assert.deepEqual(await targets(plan.id), before);
+  });
+
+  it("doesn't progress from a newer session still in progress", async () => {
+    const { plan, s } = await finishedLegDay();
+    await logWorkout(plan.id, 6, 135, "2030-03-08");
+    await api("PATCH", setUrl(s), { reps: 4 });
+    assert.deepEqual((await targets(plan.id))[0], [[6, 135], [6, 135]]);
+  });
+
+  it("doesn't touch targets when an unfinished session is edited", async () => {
+    const plan: PlanDetail = await createPlan({ kind: "legs" });
+    const s = await logWorkout(plan.id, 5, 135);
+    await api("PATCH", `/api/sessions/${s.id}`, { painDuring: 6 });
+    await api("PATCH", setUrl(s), { reps: 6 });
+    assert.deepEqual((await targets(plan.id))[0], [[5, 135], [5, 135]]);
+  });
+});
+
 describe("progression ranges", () => {
   it("stores and clears a range", async () => {
     const plan: PlanDetail = await createPlan();

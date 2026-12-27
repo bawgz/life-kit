@@ -13,7 +13,11 @@ import type {
 } from "@life-kit/shared";
 import { db, parseJson, toJson } from "../db/index.js";
 import { exerciseTypeError, isValidExerciseType } from "../exerciseType.js";
-import { applyProgression } from "../progress.js";
+import {
+  applyProgression,
+  recalculateAfterPainEdit,
+  recalculateAfterSetEdit,
+} from "../progress.js";
 import { requireAuth } from "../middleware/auth.js";
 
 interface SessionRow {
@@ -307,6 +311,13 @@ export function registerSessionRoutes(root: FastifyInstance): void {
             )
             .get(updated.scheduledWorkoutId ?? -1)?.plan_id;
         if (planId) applyProgression(planId);
+      } else {
+        // The next-morning score arrives after the workout is finished.
+        recalculateAfterPainEdit(id, existing, {
+          pain_during: updated.painDuring,
+          pain_after: updated.painAfter,
+          pain_next_morning: updated.painNextMorning,
+        });
       }
       return updated;
     }
@@ -339,8 +350,8 @@ export function registerSessionRoutes(root: FastifyInstance): void {
   }>("/api/sessions/:id/items/:itemId/sets", async (request, reply) => {
     const { itemId, id } = request.params;
     const item = db
-      .prepare<[string, string], { id: number }>(
-        "SELECT id FROM session_items WHERE id = ? AND session_id = ?"
+      .prepare<[string, string], { id: number; name: string }>(
+        "SELECT id, name FROM session_items WHERE id = ? AND session_id = ?"
       )
       .get(itemId, id);
     if (!item) return reply.code(404).send({ error: "Session item not found" });
@@ -393,6 +404,9 @@ export function registerSessionRoutes(root: FastifyInstance): void {
         now
       );
     }
+    if (reps != null || durationSeconds != null) {
+      recalculateAfterSetEdit(Number(id), item.name);
+    }
     return reply.code(201).send(loadSessionDetail(Number(id)));
   });
 
@@ -402,8 +416,8 @@ export function registerSessionRoutes(root: FastifyInstance): void {
   }>("/api/sessions/:id/items/:itemId/sets/:setId", async (request, reply) => {
     const { id, itemId, setId } = request.params;
     const existing = db
-      .prepare<[string, string, string], SessionItemSetRow>(
-        `SELECT s.* FROM session_item_sets s
+      .prepare<[string, string, string], SessionItemSetRow & { item_name: string }>(
+        `SELECT s.*, i.name AS item_name FROM session_item_sets s
          JOIN session_items i ON i.id = s.session_item_id
          WHERE s.id = ? AND i.id = ? AND i.session_id = ?`
       )
@@ -426,6 +440,14 @@ export function registerSessionRoutes(root: FastifyInstance): void {
       extra !== undefined ? toJson(extra) : existing.extra,
       setId
     );
+    if (
+      (setNumber != null && setNumber !== existing.set_number) ||
+      (reps !== undefined && reps !== existing.reps) ||
+      (weight !== undefined && weight !== existing.weight) ||
+      (durationSeconds !== undefined && durationSeconds !== existing.duration_seconds)
+    ) {
+      recalculateAfterSetEdit(Number(id), existing.item_name);
+    }
     return loadSessionDetail(Number(id));
   });
 
@@ -433,6 +455,14 @@ export function registerSessionRoutes(root: FastifyInstance): void {
     "/api/sessions/:id/items/:itemId/sets/:setId",
     async (request, reply) => {
       const { id, itemId, setId } = request.params;
+      const item = db
+        .prepare<[string, string], { name: string }>(
+          `SELECT i.name FROM session_item_sets s
+           JOIN session_items i ON i.id = s.session_item_id
+           WHERE s.id = ? AND i.id = ?
+             AND (s.reps IS NOT NULL OR s.duration_seconds IS NOT NULL)`
+        )
+        .get(setId, itemId);
       const result = db
         .prepare(
           `DELETE FROM session_item_sets
@@ -443,6 +473,7 @@ export function registerSessionRoutes(root: FastifyInstance): void {
       if (result.changes === 0) {
         return reply.code(404).send({ error: "Set not found" });
       }
+      if (item) recalculateAfterSetEdit(Number(id), item.name);
       return reply.code(204).send();
     }
   );
@@ -452,14 +483,21 @@ export function registerSessionRoutes(root: FastifyInstance): void {
     async (request, reply) => {
       const sessionId = Number(request.params.id);
       const item = db
-        .prepare<[string], { id: number; session_id: number }>(
-          "SELECT id, session_id FROM session_items WHERE id = ?"
+        .prepare<[string], { id: number; session_id: number; name: string }>(
+          "SELECT id, session_id, name FROM session_items WHERE id = ?"
         )
         .get(request.params.itemId);
       if (!item || item.session_id !== sessionId) {
         return reply.code(404).send({ error: "Session item not found" });
       }
+      const logged = db
+        .prepare<[string], { id: number }>(
+          `SELECT id FROM session_item_sets WHERE session_item_id = ?
+             AND (reps IS NOT NULL OR duration_seconds IS NOT NULL) LIMIT 1`
+        )
+        .get(request.params.itemId);
       db.prepare("DELETE FROM session_items WHERE id = ?").run(request.params.itemId);
+      if (logged) recalculateAfterSetEdit(sessionId, item.name);
       return loadSessionDetail(sessionId);
     }
   );

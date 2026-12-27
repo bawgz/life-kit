@@ -6,6 +6,12 @@ export const EXERCISE_TYPE_LABELS: Record<ExerciseType, string> = {
   timed: "Timed",
 };
 
+/** Local calendar date as "2026-09-22" (toISOString would give the UTC day). */
+export function isoDate(d: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 /** Seconds as "45s" or "1:30". */
 export function formatDuration(seconds: number): string {
   if (seconds < 60) return `${seconds}s`;

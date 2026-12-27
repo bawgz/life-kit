@@ -2,10 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import type { Plan, ScheduledWorkout } from "@life-kit/shared";
 import { api } from "../api.js";
-
-function isoDate(d: Date): string {
-  return d.toISOString().slice(0, 10);
-}
+import { isoDate } from "../format.js";
 
 function startOfWeek(): Date {
   const d = new Date();

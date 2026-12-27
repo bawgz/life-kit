@@ -16,6 +16,7 @@ import {
 import {
   amountLabel,
   durationInputValue,
+  isoDate,
   parseDuration,
   parseNum,
   weightLabel,
@@ -405,8 +406,7 @@ export default function PlanDetail() {
     if (!plan) return;
     setStarting(true);
     try {
-      const today = new Date().toISOString().slice(0, 10);
-      const session = await api.createSession({ planId: plan.id, date: today });
+      const session = await api.createSession({ planId: plan.id, date: isoDate() });
       navigate(`/sessions/${session.id}`);
     } catch (e) {
       setError(errMsg(e));

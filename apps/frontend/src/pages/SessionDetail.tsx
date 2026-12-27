@@ -30,54 +30,8 @@ interface SetFields {
 const isLogged = (s: SetType) =>
   s.weight != null || s.reps != null || s.durationSeconds != null;
 
-/* ---------------- draft persistence (survives tab switches) ---------------- */
-
-interface Draft {
-  savedAt: number;
-  sets: Record<number, Partial<SetFields>>;
-  notes: string;
-  pain: { during: number | null; after: number | null; next: number | null };
-}
-
-const draftKey = (id: number) => `lifekit:draft:session:${id}`;
-
-function loadDraft(id: number): Draft | null {
-  try {
-    const raw = localStorage.getItem(draftKey(id));
-    if (!raw) return null;
-    const d = JSON.parse(raw) as Draft;
-    if (Date.now() - d.savedAt > 7 * 24 * 3600 * 1000) return null;
-    return d;
-  } catch {
-    return null;
-  }
-}
-
-function persistDraft(id: number, form: LogForm) {
-  try {
-    const draft: Draft = {
-      savedAt: Date.now(),
-      sets: form.sets,
-      notes: form.notes,
-      pain: {
-        during: form.painDuring,
-        after: form.painAfter,
-        next: form.painNextMorning,
-      },
-    };
-    localStorage.setItem(draftKey(id), JSON.stringify(draft));
-  } catch {
-    /* storage unavailable — the workout still saves to the server */
-  }
-}
-
-function clearDraft(id: number) {
-  try {
-    localStorage.removeItem(draftKey(id));
-  } catch {
-    /* ignore */
-  }
-}
+const PAIN_FIELDS = ["painDuring", "painAfter", "painNextMorning"] as const;
+const SET_FIELDS = ["weight", "reps", "time"] as const;
 
 /* ---------------- form state ---------------- */
 
@@ -87,28 +41,6 @@ interface LogForm {
   painDuring: number | null;
   painAfter: number | null;
   painNextMorning: number | null;
-}
-
-function initialForm(s: SessionDetailType): LogForm {
-  const draft = loadDraft(s.id);
-  const sets: Record<number, SetFields> = {};
-  for (const item of s.items) {
-    for (const set of item.sets) {
-      const d = draft?.sets[set.id];
-      sets[set.id] = {
-        weight: d?.weight ?? prefilled(set, "weight"),
-        reps: d?.reps ?? prefilled(set, "reps"),
-        time: d?.time ?? prefilled(set, "time"),
-      };
-    }
-  }
-  return {
-    sets,
-    notes: draft?.notes ?? s.notes ?? "",
-    painDuring: draft?.pain.during ?? s.painDuring ?? null,
-    painAfter: draft?.pain.after ?? s.painAfter ?? null,
-    painNextMorning: draft?.pain.next ?? s.painNextMorning ?? null,
-  };
 }
 
 /**
@@ -132,15 +64,156 @@ function prefilledFields(set: SetType): SetFields {
   };
 }
 
-/** Merge a fresh server session into the form, keeping unsaved edits. */
-function mergeForm(s: SessionDetailType, prev: LogForm): LogForm {
+/** The form as the server has it, with no unsaved edits. */
+function serverForm(s: SessionDetailType): LogForm {
   const sets: Record<number, SetFields> = {};
   for (const item of s.items) {
-    for (const set of item.sets) {
-      sets[set.id] = prev.sets[set.id] ?? prefilledFields(set);
+    for (const set of item.sets) sets[set.id] = prefilledFields(set);
+  }
+  return {
+    sets,
+    notes: s.notes ?? "",
+    painDuring: s.painDuring,
+    painAfter: s.painAfter,
+    painNextMorning: s.painNextMorning,
+  };
+}
+
+/** Same value, however it was typed ("45" and "0:45", "95" and "95.0"). */
+function sameField(field: keyof SetFields, a: string, b: string): boolean {
+  if (a === b) return true;
+  const parse = field === "time" ? parseDuration : parseNum;
+  const value = parse(a);
+  return value !== "invalid" && value === parse(b);
+}
+
+/** Merge a fresh server session into the form, keeping only unsaved edits. */
+function mergeForm(s: SessionDetailType, prev: LogForm, old: SessionDetailType): LogForm {
+  const next = serverForm(s);
+  const before = serverForm(old);
+  for (const [id, fields] of Object.entries(next.sets)) {
+    const mine = prev.sets[Number(id)];
+    const base = before.sets[Number(id)];
+    if (!mine || !base) continue;
+    for (const f of SET_FIELDS) {
+      if (!sameField(f, mine[f], base[f])) fields[f] = mine[f];
     }
   }
-  return { ...prev, sets };
+  if (prev.notes !== before.notes) next.notes = prev.notes;
+  for (const f of PAIN_FIELDS) {
+    if (prev[f] !== before[f]) next[f] = prev[f];
+  }
+  return next;
+}
+
+/* ---------------- draft persistence (survives tab switches) ---------------- */
+
+/** An unsaved edit, and the server value it was made against. */
+interface Edit<T> {
+  value: T;
+  base: T;
+}
+
+/**
+ * Only unsaved edits are stored. An edit is restored only if the server still
+ * has the value it was based on, so a draft never hides newer data.
+ */
+interface Draft {
+  version: 2;
+  savedAt: number;
+  sets: Record<number, Partial<Record<keyof SetFields, Edit<string>>>>;
+  notes?: Edit<string>;
+  pain: Partial<Record<(typeof PAIN_FIELDS)[number], Edit<number | null>>>;
+}
+
+const draftKey = (id: number) => `lifekit:draft:session:${id}`;
+
+function loadDraft(id: number): Draft | null {
+  try {
+    const raw = localStorage.getItem(draftKey(id));
+    if (!raw) return null;
+    const d = JSON.parse(raw) as Draft;
+    // Older drafts held the whole form, with no way to tell what was unsaved.
+    if (d.version !== 2) return null;
+    if (Date.now() - d.savedAt > 7 * 24 * 3600 * 1000) return null;
+    return d;
+  } catch {
+    return null;
+  }
+}
+
+function persistDraft(s: SessionDetailType, form: LogForm) {
+  const server = serverForm(s);
+  const draft: Draft = { version: 2, savedAt: Date.now(), sets: {}, pain: {} };
+  let dirty = false;
+  for (const [id, base] of Object.entries(server.sets)) {
+    const mine = form.sets[Number(id)];
+    if (!mine) continue;
+    for (const f of SET_FIELDS) {
+      if (sameField(f, mine[f], base[f])) continue;
+      (draft.sets[Number(id)] ??= {})[f] = { value: mine[f], base: base[f] };
+      dirty = true;
+    }
+  }
+  if (form.notes !== server.notes) {
+    draft.notes = { value: form.notes, base: server.notes };
+    dirty = true;
+  }
+  for (const f of PAIN_FIELDS) {
+    if (form[f] === server[f]) continue;
+    draft.pain[f] = { value: form[f], base: server[f] };
+    dirty = true;
+  }
+  if (!dirty) {
+    clearDraft(s.id);
+    return;
+  }
+  try {
+    localStorage.setItem(draftKey(s.id), JSON.stringify(draft));
+  } catch {
+    /* storage unavailable — the workout still saves to the server */
+  }
+}
+
+function clearDraft(id: number) {
+  try {
+    localStorage.removeItem(draftKey(id));
+  } catch {
+    /* ignore */
+  }
+}
+
+function initialForm(s: SessionDetailType): LogForm {
+  const form = serverForm(s);
+  const draft = loadDraft(s.id);
+  if (!draft) return form;
+  for (const [id, fields] of Object.entries(form.sets)) {
+    const edits = draft.sets[Number(id)];
+    for (const f of SET_FIELDS) {
+      const edit = edits?.[f];
+      if (edit && edit.base === fields[f]) fields[f] = edit.value;
+    }
+  }
+  if (draft.notes && draft.notes.base === form.notes) form.notes = draft.notes.value;
+  for (const f of PAIN_FIELDS) {
+    const edit = draft.pain[f];
+    if (edit && edit.base === form[f]) form[f] = edit.value;
+  }
+  return form;
+}
+
+/** The reps (or seconds) entered for a set. */
+function enteredAmount(item: SessionItemDetail, fields: SetFields) {
+  return item.exerciseType === "timed" ? parseDuration(fields.time) : parseNum(fields.reps);
+}
+
+/** Sets with reps or a time filled in that were never logged. */
+function unloggedSets(s: SessionDetailType, form: LogForm) {
+  return s.items.flatMap((item) =>
+    item.sets
+      .filter((set) => !isLogged(set) && enteredAmount(item, form.sets[set.id]) != null)
+      .map((set) => ({ item, set }))
+  );
 }
 
 function prettyDate(iso: string): string {
@@ -278,6 +351,7 @@ export default function SessionDetail() {
   const [confirmRemoveItem, setConfirmRemoveItem] = useState<number | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [finishing, setFinishing] = useState(false);
+  const [askUnlogged, setAskUnlogged] = useState(false);
   const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle");
   const [timer, setTimer] = useState<ActiveTimer | null>(null);
   const timerRef = useRef<ActiveTimer | null>(null);
@@ -286,89 +360,122 @@ export default function SessionDetail() {
   const finishingTimerRef = useRef(false);
   const sessionRef = useRef<SessionDetailType | null>(null);
   const formRef = useRef<LogForm | null>(null);
+  const queueRef = useRef<Promise<unknown>>(Promise.resolve());
 
   useEffect(() => {
     timerRef.current = timer;
   }, [timer]);
-  useEffect(() => {
-    sessionRef.current = session;
-  }, [session]);
-  useEffect(() => {
-    formRef.current = form;
-  }, [form]);
+
+  // The refs update right away, so queued saves always see the latest values.
+  function updateForm(fn: (prev: LogForm) => LogForm) {
+    if (!formRef.current) return;
+    formRef.current = fn(formRef.current);
+    setForm(formRef.current);
+  }
+
+  function applySession(s: SessionDetailType) {
+    const old = sessionRef.current;
+    formRef.current =
+      formRef.current && old?.id === s.id ? mergeForm(s, formRef.current, old) : initialForm(s);
+    sessionRef.current = s;
+    setSession(s);
+    setForm(formRef.current);
+  }
 
   useEffect(() => {
+    let cancelled = false;
     api
       .getSession(sessionId)
       .then((s) => {
-        setSession(s);
-        setForm((prev) => (prev ? mergeForm(s, prev) : initialForm(s)));
+        if (!cancelled) applySession(s);
       })
-      .catch((e) =>
-        setError(e instanceof ApiError ? e.message : "Failed to load session")
-      );
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof ApiError ? e.message : "Failed to load session");
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [sessionId]);
 
   useEffect(() => {
-    if (form) persistDraft(sessionId, form);
-  }, [form, sessionId]);
+    if (session && form) persistDraft(session, form);
+  }, [session, form]);
 
   function errMsg(e: unknown): string {
     return e instanceof ApiError ? e.message : "Something went wrong";
   }
 
-  /** Run a mutation: tracks busy state, surfaces errors, stamps last-saved. */
-  async function mutate(
-    fn: () => Promise<SessionDetailType>
+  /**
+   * Run a mutation: tracks busy state, surfaces errors, stamps last-saved.
+   * Mutations run one at a time, so an older response can't land last and
+   * undo a newer one. `fn` returns null when there's nothing to save.
+   */
+  function mutate(
+    fn: () => Promise<SessionDetailType> | null
   ): Promise<SessionDetailType | null> {
-    setBusy((b) => b + 1);
-    setError(null);
-    try {
-      const updated = await fn();
-      setSession(updated);
-      setForm((prev) => (prev ? mergeForm(updated, prev) : initialForm(updated)));
-      setLastSaved(new Date());
-      return updated;
-    } catch (e) {
-      setError(errMsg(e));
-      return null;
-    } finally {
-      setBusy((b) => b - 1);
-    }
+    const run = queueRef.current.then(async () => {
+      const request = fn();
+      if (!request) return sessionRef.current;
+      setBusy((b) => b + 1);
+      setError(null);
+      try {
+        const updated = await request;
+        applySession(updated);
+        setLastSaved(new Date());
+        return updated;
+      } catch (e) {
+        setError(errMsg(e));
+        return null;
+      } finally {
+        setBusy((b) => b - 1);
+      }
+    });
+    queueRef.current = run;
+    return run;
   }
 
   function setSetField(setId: number, field: keyof SetFields, value: string) {
-    setForm((prev) =>
-      prev
-        ? { ...prev, sets: { ...prev.sets, [setId]: { ...prev.sets[setId], [field]: value } } }
-        : prev
-    );
+    updateForm((prev) => ({
+      ...prev,
+      sets: { ...prev.sets, [setId]: { ...prev.sets[setId], [field]: value } },
+    }));
   }
 
-  async function saveSet(item: SessionItemDetail, set: SetType) {
-    if (!form) return;
+  /** Saves what's entered for a set, which logs it. False if it couldn't be saved. */
+  async function saveSet(item: SessionItemDetail, set: SetType): Promise<boolean> {
+    if (!formRef.current) return false;
     const timed = item.exerciseType === "timed";
-    const cur = form.sets[set.id] ?? prefilledFields(set);
-    const w = parseNum(cur.weight);
-    const amount = timed ? parseDuration(cur.time) : parseNum(cur.reps);
-    if (w === "invalid" || amount === "invalid") {
+    const cur = formRef.current.sets[set.id] ?? prefilledFields(set);
+    const weight = parseNum(cur.weight);
+    const amount = enteredAmount(item, cur);
+    if (weight === "invalid" || amount === "invalid") {
       // Revert to the server value (or the goal it was prefilled with).
-      setForm((prev) =>
-        prev ? { ...prev, sets: { ...prev.sets, [set.id]: prefilledFields(set) } } : prev
-      );
+      updateForm((prev) => ({
+        ...prev,
+        sets: { ...prev.sets, [set.id]: prefilledFields(set) },
+      }));
       setError(
         amount === "invalid" && timed
           ? "Time must be seconds (45) or minutes:seconds (1:30)."
           : "Numbers only in weight / reps."
       );
-      return;
+      return false;
     }
-    const patch = timed ? { weight: w, durationSeconds: amount } : { weight: w, reps: amount };
-    const unchanged = timed
-      ? w === set.weight && amount === set.durationSeconds
-      : w === set.weight && amount === set.reps;
-    if (unchanged) return;
-    await mutate(() => api.updateSet(sessionId, item.id, set.id, patch));
+    const saved = await mutate(() => {
+      const latest = sessionRef.current?.items
+        .find((i) => i.id === item.id)
+        ?.sets.find((x) => x.id === set.id);
+      if (!latest) return null;
+      // Send only what changed, so an edit made elsewhere isn't overwritten.
+      const patch: { weight?: number | null; reps?: number | null; durationSeconds?: number | null } =
+        {};
+      if (weight !== latest.weight) patch.weight = weight;
+      if (timed && amount !== latest.durationSeconds) patch.durationSeconds = amount;
+      if (!timed && amount !== latest.reps) patch.reps = amount;
+      if (Object.keys(patch).length === 0) return null;
+      return api.updateSet(sessionId, item.id, set.id, patch);
+    });
+    return saved != null;
   }
 
   /* ---------------- set timer controls ---------------- */
@@ -486,13 +593,6 @@ export default function SessionDetail() {
       await api.deleteSet(sessionId, itemId, set.id);
       return api.getSession(sessionId);
     });
-    // Drop the removed row from the form so it can't linger via draft.
-    setForm((prev) => {
-      if (!prev) return prev;
-      const sets = { ...prev.sets };
-      delete sets[set.id];
-      return { ...prev, sets };
-    });
   }
 
   async function addItem(e: FormEvent) {
@@ -520,31 +620,61 @@ export default function SessionDetail() {
     await mutate(() => api.deleteSessionItem(sessionId, item.id));
   }
 
-  async function saveNotes() {
-    if (!form || !session) return;
-    if (form.notes === (session.notes ?? "")) return;
-    await mutate(() => api.updateSession(sessionId, { notes: form.notes || null }));
+  async function saveNotes(): Promise<boolean> {
+    if (!formRef.current) return false;
+    const { notes } = formRef.current;
+    const saved = await mutate(() =>
+      notes === (sessionRef.current?.notes ?? "")
+        ? null
+        : api.updateSession(sessionId, { notes: notes || null })
+    );
+    return saved != null;
   }
 
-  async function savePain(patch: {
-    painDuring?: number | null;
-    painAfter?: number | null;
-    painNextMorning?: number | null;
-  }) {
-    await mutate(() => api.updateSession(sessionId, patch));
+  function setPainField(field: (typeof PAIN_FIELDS)[number], v: number | null) {
+    updateForm((prev) => ({ ...prev, [field]: v }));
+    void mutate(() => api.updateSession(sessionId, { [field]: v }));
   }
 
-  function setPainField(field: "painDuring" | "painAfter" | "painNextMorning", v: number | null) {
-    setForm((prev) => (prev ? { ...prev, [field]: v } : prev));
-    const key =
-      field === "painDuring" ? "painDuring" : field === "painAfter" ? "painAfter" : "painNextMorning";
-    savePain({ [key]: v });
+  /** Retries edits that never reached the server, e.g. after a dropped connection. */
+  async function saveUnsavedEdits(): Promise<boolean> {
+    const s = sessionRef.current;
+    const f = formRef.current;
+    if (!s || !f) return false;
+    const server = serverForm(s);
+    for (const item of s.items) {
+      for (const set of item.sets) {
+        const edited = SET_FIELDS.some(
+          (k) => !sameField(k, f.sets[set.id][k], server.sets[set.id][k])
+        );
+        if (isLogged(set) && edited && !(await saveSet(item, set))) return false;
+      }
+    }
+    if (!(await saveNotes())) return false;
+    const pain = Object.fromEntries(
+      PAIN_FIELDS.filter((k) => f[k] !== server[k]).map((k) => [k, f[k]])
+    );
+    if (Object.keys(pain).length === 0) return true;
+    return (await mutate(() => api.updateSession(sessionId, pain))) != null;
   }
 
-  async function finishWorkout() {
+  /** `unlogged` is the answer to the "sets aren't logged" question, once asked. */
+  async function finishWorkout(unlogged?: "log" | "skip") {
     if (!session || session.completedAt) return;
     setFinishing(true);
     try {
+      await queueRef.current; // let a save from the field just left finish first
+      if (!(await saveUnsavedEdits())) return;
+      const open = unloggedSets(sessionRef.current!, formRef.current!);
+      if (open.length > 0 && !unlogged) {
+        setAskUnlogged(true);
+        return;
+      }
+      if (unlogged === "log") {
+        for (const { item, set } of open) {
+          if (!(await saveSet(item, set))) return;
+        }
+      }
       const updated = await api.updateSession(sessionId, {
         completedAt: new Date().toISOString(),
       });
@@ -619,6 +749,7 @@ export default function SessionDetail() {
     form.painDuring != null ||
     form.painAfter != null ||
     form.painNextMorning != null;
+  const unlogged = unloggedSets(session, form);
   const painOver =
     (form.painDuring ?? 0) > 3 || (form.painAfter ?? 0) > 3 || (form.painNextMorning ?? 0) > 3;
 
@@ -740,7 +871,19 @@ export default function SessionDetail() {
                     )}
                   </span>
                 )}
-                {done ? <span className="set-done">✓</span> : <span className="set-pending">—</span>}
+                {done ? (
+                  <span className="set-done">✓</span>
+                ) : (
+                  <button
+                    type="button"
+                    className="set-log"
+                    onClick={() => saveSet(item, set)}
+                    disabled={!!timerForSet || enteredAmount(item, f) == null}
+                    aria-label={`Log ${item.name} set ${set.setNumber}`}
+                  >
+                    Log
+                  </button>
+                )}
                 <button
                   type="button"
                   className={confirming ? "set-remove confirm" : "set-remove"}
@@ -815,14 +958,49 @@ export default function SessionDetail() {
         <textarea
           placeholder="How did it feel? Anything to remember next time?"
           value={form.notes}
-          onChange={(e) => setForm((prev) => (prev ? { ...prev, notes: e.target.value } : prev))}
+          onChange={(e) => {
+            const notes = e.target.value;
+            updateForm((prev) => ({ ...prev, notes }));
+          }}
           onBlur={saveNotes}
         />
       </div>
 
+      {error && <p className="error">{error}</p>}
+      {askUnlogged && !session.completedAt && unlogged.length > 0 && (
+        <div className="card" role="group" aria-label="Unlogged sets">
+          <p style={{ marginTop: 0 }}>
+            <strong>
+              {unlogged.length === 1 ? "1 set isn't" : `${unlogged.length} sets aren't`} logged.
+            </strong>{" "}
+            Log {unlogged.length === 1 ? "it" : "them"} with the numbers shown above, or finish
+            without {unlogged.length === 1 ? "it" : "them"}?
+          </p>
+          <div className="button-row">
+            <button
+              className="btn btn-primary"
+              onClick={() => finishWorkout("log")}
+              disabled={finishing}
+            >
+              Log and finish
+            </button>
+            <button className="btn" onClick={() => finishWorkout("skip")} disabled={finishing}>
+              Finish without
+            </button>
+            <button className="btn" onClick={() => setAskUnlogged(false)} disabled={finishing}>
+              Keep going
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="button-row">
-        {!session.completedAt && (
-          <button className="btn btn-primary" onClick={finishWorkout} disabled={finishing}>
+        {!session.completedAt && !(askUnlogged && unlogged.length > 0) && (
+          <button
+            className="btn btn-primary"
+            onClick={() => finishWorkout()}
+            disabled={finishing}
+          >
             {finishing ? "Finishing..." : "Finish workout"}
           </button>
         )}
