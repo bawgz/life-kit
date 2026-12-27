@@ -92,9 +92,11 @@ serves the built frontend), `backend`, and `mcp-server`. It runs as the
 dedicated `deploy` user from `/home/deploy/life-kit` — automation never runs
 as a human user.
 
-**Deploy (primary path):** repo Actions tab → "Deploy to production" →
-Run workflow. It pulls `main`, rebuilds the images, and restarts the stack.
-Pushing to `main` never deploys on its own.
+**Deploy:** push to `main` — the "Deploy to production" workflow runs
+automatically on every push to `main` (plus it can be re-run manually from the
+Actions tab). The workflow gates on the test job (build shared, `npm run
+typecheck`, `npm test`), then pulls `main`, rebuilds the images, and restarts
+the stack. Pushing to `main` is a deploy — never push without an explicit go.
 
 **SSH in** (tunnels through IAP — SSH is not open to the public internet):
 ```

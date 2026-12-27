@@ -438,6 +438,71 @@ textarea {
   margin-top: 0.5rem;
 }
 
+/* Timed set rows get one extra column for the timer control. */
+.set-row.has-timer {
+  grid-template-columns: 2.2rem 1fr 1fr auto auto auto;
+}
+
+.timer-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  white-space: nowrap;
+}
+
+.timer-btn {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  color: var(--ink);
+  background: var(--cream);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.35rem 0.65rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.timer-btn:hover {
+  border-color: var(--ink);
+}
+
+.timer-btn.running {
+  background: var(--lime);
+  border-color: var(--ink);
+  font-weight: 700;
+  animation: timer-pulse 1s ease-in-out infinite;
+}
+
+.timer-btn.paused {
+  background: var(--warn-bg);
+  border-color: var(--ink);
+}
+
+@keyframes timer-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.72;
+  }
+}
+
+.timer-reset {
+  background: none;
+  border: none;
+  color: var(--dim);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0.25rem 0.3rem;
+  border-radius: 6px;
+}
+
+.timer-reset:hover {
+  color: var(--ink);
+}
+
 /* ---------- pain steppers ---------- */
 
 .pain-grid {

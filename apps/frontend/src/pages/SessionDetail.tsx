@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import type {
   ExerciseType,
@@ -218,6 +218,48 @@ function PainStepper({
   );
 }
 
+/* ---------------- set timer (timed exercises) ---------------- */
+
+/**
+ * One countdown at a time, for a timed set (e.g. a 45s Spanish squat hold).
+ * `endsAt` lives in a ref so the countdown stays true even if the tab is
+ * throttled; `remaining` is just what's on screen.
+ */
+interface ActiveTimer {
+  itemId: number;
+  setId: number;
+  totalSeconds: number;
+  remaining: number;
+  running: boolean;
+}
+
+/** Three short beeps on the context the Start tap created (autoplay rules). */
+function playTimerDone(ctx: AudioContext | null) {
+  try {
+    navigator.vibrate?.([200, 100, 200]);
+  } catch {
+    /* not supported — the beeps are the main signal */
+  }
+  if (!ctx) return;
+  try {
+    const t0 = ctx.currentTime;
+    for (const off of [0, 0.28, 0.56]) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = 880;
+      gain.gain.setValueAtTime(0.0001, t0 + off);
+      gain.gain.exponentialRampToValueAtTime(0.25, t0 + off + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + off + 0.22);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t0 + off);
+      osc.stop(t0 + off + 0.24);
+    }
+  } catch {
+    /* audio is a bonus; the set still logs itself */
+  }
+}
+
 /* ---------------- page ---------------- */
 
 export default function SessionDetail() {
@@ -237,6 +279,23 @@ export default function SessionDetail() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle");
+  const [timer, setTimer] = useState<ActiveTimer | null>(null);
+  const timerRef = useRef<ActiveTimer | null>(null);
+  const endsAtRef = useRef<number | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const finishingTimerRef = useRef(false);
+  const sessionRef = useRef<SessionDetailType | null>(null);
+  const formRef = useRef<LogForm | null>(null);
+
+  useEffect(() => {
+    timerRef.current = timer;
+  }, [timer]);
+  useEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
+  useEffect(() => {
+    formRef.current = form;
+  }, [form]);
 
   useEffect(() => {
     api
@@ -312,12 +371,111 @@ export default function SessionDetail() {
     await mutate(() => api.updateSet(sessionId, item.id, set.id, patch));
   }
 
+  /* ---------------- set timer controls ---------------- */
+
+  function ensureAudio() {
+    try {
+      if (!audioCtxRef.current) {
+        const Ctor =
+          window.AudioContext ??
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (Ctor) audioCtxRef.current = new Ctor();
+      }
+      void audioCtxRef.current?.resume();
+    } catch {
+      /* sound is optional; the timer still logs the set */
+    }
+  }
+
+  function startTimer(item: SessionItemDetail, set: SetType) {
+    const cur = form?.sets[set.id] ?? prefilledFields(set);
+    const parsed = parseDuration(cur.time);
+    const total =
+      typeof parsed === "number" && parsed > 0 ? parsed : (set.targetDurationSeconds ?? null);
+    if (parsed === "invalid" || total == null || total <= 0) {
+      setError("Set a time for this set first, then start the timer.");
+      return;
+    }
+    setError(null);
+    ensureAudio();
+    finishingTimerRef.current = false;
+    endsAtRef.current = Date.now() + total * 1000;
+    setTimer({ itemId: item.id, setId: set.id, totalSeconds: total, remaining: total, running: true });
+  }
+
+  function toggleTimer(item: SessionItemDetail, set: SetType) {
+    if (!timer || timer.setId !== set.id) {
+      startTimer(item, set);
+      return;
+    }
+    if (timer.running) {
+      const left = endsAtRef.current
+        ? Math.max(1, Math.ceil((endsAtRef.current - Date.now()) / 1000))
+        : timer.remaining;
+      endsAtRef.current = null;
+      setTimer({ ...timer, remaining: left, running: false });
+    } else {
+      ensureAudio();
+      endsAtRef.current = Date.now() + timer.remaining * 1000;
+      setTimer({ ...timer, running: true });
+    }
+  }
+
+  function resetTimer() {
+    endsAtRef.current = null;
+    finishingTimerRef.current = false;
+    setTimer(null);
+  }
+
+  /** Timer hit zero: beep, then log the set at its full duration so the ✓ shows. */
+  async function finishTimer() {
+    if (finishingTimerRef.current) return;
+    finishingTimerRef.current = true;
+    const t = timerRef.current;
+    endsAtRef.current = null;
+    setTimer(null);
+    if (!t) return;
+    playTimerDone(audioCtxRef.current);
+    const s = sessionRef.current;
+    const f = formRef.current;
+    const item = s?.items.find((i) => i.id === t.itemId);
+    const set = item?.sets.find((x) => x.id === t.setId);
+    if (!item || !set || !f) return;
+    const cur = f.sets[set.id] ?? prefilledFields(set);
+    const wRaw = parseNum(cur.weight);
+    const w = wRaw === "invalid" ? set.weight : wRaw;
+    setSetField(set.id, "time", durationInputValue(t.totalSeconds));
+    await mutate(() =>
+      api.updateSet(sessionId, item.id, set.id, { weight: w, durationSeconds: t.totalSeconds })
+    );
+  }
+
+  useEffect(() => {
+    if (!timer?.running) return;
+    const iv = setInterval(() => {
+      if (endsAtRef.current == null) return;
+      const left = Math.ceil((endsAtRef.current - Date.now()) / 1000);
+      if (left <= 0) {
+        clearInterval(iv);
+        void finishTimer();
+      } else {
+        setTimer((prev) =>
+          prev && prev.remaining !== left ? { ...prev, remaining: left } : prev
+        );
+      }
+    }, 200);
+    return () => clearInterval(iv);
+    // finishTimer reads everything through refs, so it's stable across renders.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timer?.running, timer?.setId]);
+
   async function addSet(item: SessionItemDetail) {
     const next = item.sets.reduce((m, s) => Math.max(m, s.setNumber), 0) + 1;
     await mutate(() => api.logSet(sessionId, item.id, { setNumber: next }));
   }
 
   async function removeSet(itemId: number, set: SetType) {
+    if (timerRef.current?.setId === set.id) resetTimer();
     const logged = isLogged(set);
     if (logged && confirmRemoveSet !== set.id) {
       setConfirmRemoveSet(set.id);
@@ -352,6 +510,7 @@ export default function SessionDetail() {
   }
 
   async function removeItem(item: SessionItemDetail) {
+    if (timerRef.current?.itemId === item.id) resetTimer();
     const logged = item.sets.some(isLogged);
     if (logged && confirmRemoveItem !== item.id) {
       setConfirmRemoveItem(item.id);
@@ -503,10 +662,14 @@ export default function SessionDetail() {
           )}
           {item.notes && <p className="exercise-note">{item.notes}</p>}
 
-          <div className="set-row set-header" aria-hidden>
+          <div
+            className={`set-row set-header${item.exerciseType === "timed" ? " has-timer" : ""}`}
+            aria-hidden
+          >
             <span>Set</span>
             <span>{weightLabel(item.exerciseType)}</span>
             <span>{amountLabel(item.exerciseType)}</span>
+            {item.exerciseType === "timed" && <span>Timer</span>}
             <span />
             <span />
           </div>
@@ -515,8 +678,9 @@ export default function SessionDetail() {
             const done = isLogged(set);
             const timed = item.exerciseType === "timed";
             const confirming = confirmRemoveSet === set.id;
+            const timerForSet = timer?.setId === set.id ? timer : null;
             return (
-              <div className="set-row" key={set.id}>
+              <div className={`set-row${timed ? " has-timer" : ""}`} key={set.id}>
                 <span className="set-num">{set.setNumber}</span>
                 <input
                   className="mono"
@@ -546,6 +710,36 @@ export default function SessionDetail() {
                     onChange={(e) => setSetField(set.id, "reps", e.target.value)}
                     onBlur={() => saveSet(item, set)}
                   />
+                )}
+                {timed && (
+                  <span className="timer-cell">
+                    <button
+                      type="button"
+                      className={`timer-btn${timerForSet ? (timerForSet.running ? " running" : " paused") : ""}`}
+                      onClick={() => toggleTimer(item, set)}
+                      aria-label={
+                        timerForSet
+                          ? timerForSet.running
+                            ? `Pause timer for ${item.name} set ${set.setNumber}`
+                            : `Resume timer for ${item.name} set ${set.setNumber}`
+                          : `Start timer for ${item.name} set ${set.setNumber}`
+                      }
+                    >
+                      {timerForSet
+                        ? `${timerForSet.running ? "⏸" : "▶"} ${durationInputValue(timerForSet.remaining)}`
+                        : "▶ Start"}
+                    </button>
+                    {timerForSet && (
+                      <button
+                        type="button"
+                        className="timer-reset"
+                        onClick={resetTimer}
+                        aria-label={`Reset timer for ${item.name} set ${set.setNumber}`}
+                      >
+                        ↺
+                      </button>
+                    )}
+                  </span>
                 )}
                 {done ? <span className="set-done">✓</span> : <span className="set-pending">—</span>}
                 <button
