@@ -45,6 +45,12 @@ jobs:
 
   deploy:
     needs: test
+    # One deploy at a time: a second push waits for the running deploy
+    # instead of racing it on the VM. If several queue up, GitHub keeps only
+    # the newest pending run, which is fine since each deploys origin/main.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
